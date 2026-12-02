@@ -439,7 +439,22 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       const fields = staffFields(body, actor)
       const existing = staff.find(member => member.email === fields.email)
       if (fields.role === 'Disabled') fields.previousRole = staffRole(existing || { role: body.previousRole || 'Manager' })
+      fields.revision = randomUUID()
+      if (existing?.deletedAt) {
+        delete existing.deletedAt
+        return Object.assign(existing, { ...fields, id: randomUUID() })
+      }
+      if (existing) checkRevision(existing, body)
       return save(staff, existing?.id, fields, 'Staff member')
+    }
+    case 'staff-delete': {
+      const { email, role } = staffFields(body, actor)
+      const existing = staff.find(member => member.email === email)
+      if (body.id !== (existing?.id ?? email)) fail('This account changed. Reopen the staff list and try again.', 409)
+      if (existing) checkRevision(existing, body)
+      // Keep a removal record so a built-in local account cannot regain its default access.
+      const member = existing || save(staff, undefined, { email, role }, 'Staff member')
+      return remove(member)
     }
     default:
       fail('Unknown action.', 404)

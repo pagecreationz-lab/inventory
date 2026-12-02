@@ -190,7 +190,10 @@ function StaffList({ role, staff, actor, show }) {
         <Badge text={staffRole(member)} />,
         member.role === 'Disabled' ? 'Disabled' : 'Active',
         actor.role === 'Super admin' && !own && !member.protected
-          ? <button type="button" className="link-button" onClick={() => show('staff', member)}>Edit role</button> : ''
+          ? <span className="row-actions">
+              <button type="button" className="link-button" onClick={() => show('staff', member)}>Edit role</button>
+              <button type="button" className="icon-button icon-delete" aria-label={'Delete ' + member.email} title={'Delete ' + member.email} onClick={() => show('staff-delete', member)}><Trash2 size={16} /></button>
+            </span> : ''
       ]
     }
   })

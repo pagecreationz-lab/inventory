@@ -42,10 +42,15 @@ app.get('/api/config', async (_req, res) => {
 })
 
 function getRole(state, email, accounts = []) {
-  if (email === process.env.ADMIN_EMAIL?.trim().toLowerCase()) return 'Super admin'
+  if (protectedStaff(email, accounts)) return 'Super admin'
   const account = accounts.find(member => member.email === email)
-  if (account?.role === 'Super admin') return 'Super admin'
-  return state.staff.find(member => member.email === email)?.role || account?.role
+  const member = state.staff.find(entry => entry.email === email)
+  return member?.deletedAt ? undefined : member?.role || account?.role
+}
+
+function protectedStaff(email, accounts = []) {
+  return email === process.env.ADMIN_EMAIL?.trim().toLowerCase() ||
+    accounts.some(account => account.email === email && account.role === 'Super admin')
 }
 
 if (!supabase) {
@@ -94,7 +99,7 @@ app.get('/api/workspace', async (req, res) => {
   authorize(req, state)
   const configuredAdmin = process.env.ADMIN_EMAIL?.trim().toLowerCase()
   const staff = req.actor.role === 'Super admin' ? [
-    ...state.staff.filter(member => member.email !== configuredAdmin),
+    ...active(state.staff).filter(member => member.email !== configuredAdmin),
     ...(req.accounts || []).filter(account => account.role && account.email !== configuredAdmin && !state.staff.some(member => member.email === account.email))
       .map(({ email, role }) => ({ id: email, email, role, protected: role === 'Super admin' })),
     ...(configuredAdmin ? [{ id: configuredAdmin, email: configuredAdmin, role: 'Super admin', protected: true }] : [])
@@ -139,8 +144,7 @@ function validateStaffPassword(password) {
 async function saveStaff(req) {
   const fields = staffFields(req.body, req.actor)
   const { email, role } = fields
-  const bootstrapAdmin = supabase ? process.env.ADMIN_EMAIL?.trim().toLowerCase() : req.accounts.find(account => account.role === 'Super admin')?.email
-  if (email === bootstrapAdmin) fail('The initial admin account role cannot be changed here.')
+  if (protectedStaff(email, req.accounts)) fail('The initial admin account role cannot be changed here.')
   const { password = '', scopeRole, id } = req.body
   if (scopeRole !== undefined && (!workspaceRoles.includes(scopeRole) || (role !== scopeRole && (role !== 'Disabled' || !id)))) {
     fail('Choose the role for this staff list.')
@@ -151,14 +155,15 @@ async function saveStaff(req) {
     const currentRole = getRole(state, email, req.accounts)
     const previousRole = staffRole({ role: currentRole, previousRole: existing?.previousRole })
     if ((password !== '' || (scopeRole !== undefined && !id)) && currentRole) fail('A workspace role already exists for this email.', 409)
-    if (scopeRole !== undefined && id && ((existing?.id ?? email) !== id || previousRole !== scopeRole)) {
+    if (id && (existing?.deletedAt || (scopeRole !== undefined && ((existing?.id ?? email) !== id || previousRole !== scopeRole)))) {
       fail('This account changed. Reopen its current role and try again.', 409)
     }
     return previousRole
   }
   const saveRole = () => mutate(state => {
     const previousRole = verifyRoleChange(state)
-    return change(state, 'staff', { ...fields, previousRole }, req.actor)
+    const revision = id && Object.hasOwn(req.body, 'revision') ? { revision: req.body.revision } : {}
+    return change(state, 'staff', { ...fields, previousRole, ...revision }, req.actor)
   })
   if (password === '') return saveRole()
   if (role !== 'Manager') fail('Set an initial password only for a new manager.')
@@ -174,7 +179,7 @@ async function saveStaff(req) {
     // If the write response was lost, keep the login for any role that was saved.
     try {
       const { state: current } = await readState()
-      member = current.staff.find(entry => entry.email === email)
+      member = active(current.staff).find(entry => entry.email === email)
       if (!member) await removeLogin()
     } catch {
       fail('Account setup could not be verified. Check workspace access before trying again.', 503)
@@ -182,6 +187,17 @@ async function saveStaff(req) {
     if (member?.role !== 'Manager') throw error
   }
   return member
+}
+
+async function deleteStaff(req) {
+  const { email } = staffFields({ email: req.body.email, role: 'Disabled' }, req.actor)
+  if (protectedStaff(email, req.accounts)) fail('The initial admin cannot be deleted.', 403)
+  return mutate(state => {
+    authorize(req, state)
+    const role = getRole(state, email, req.accounts)
+    if (!role) fail('This workspace role was not found.', 404)
+    return change(state, 'staff-delete', { ...req.body, email, role }, req.actor)
+  })
 }
 
 async function findSupabaseManager(email) {
@@ -221,6 +237,7 @@ async function resetManagerPassword(req) {
 app.post('/api/actions/:action', async (req, res) => {
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) fail('Invalid request.')
   if (req.params.action === 'staff') return res.json(await saveStaff(req))
+  if (req.params.action === 'staff-delete') return res.json(await deleteStaff(req))
   if (req.params.action === 'staff-password') return res.json(await resetManagerPassword(req))
   if (req.params.action === 'branding' && req.actor.role !== 'Super admin') fail('This action requires a super admin.', 403)
   if (['branding', 'invoice'].includes(req.params.action) && req.body.logo) {

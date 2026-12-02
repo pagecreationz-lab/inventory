@@ -153,22 +153,23 @@ function ImportForm({ kind, close, perform }) {
 
 function DeleteRecord({ type, item, data, close, save }) {
   const kind = type.replace('-delete', '')
-  const noun = kind === 'invoice' ? documentStyle(item).label : kind[0].toUpperCase() + kind.slice(1)
+  const noun = kind === 'staff' ? staffRole(item) : kind === 'invoice' ? documentStyle(item).label : kind[0].toUpperCase() + kind.slice(1)
   const label = 'Delete ' + noun.toLowerCase()
   const products = kind === 'category' ? data.assets.filter(asset => asset.category === item.id) : []
   const alternatives = data.categories.filter(category => category.id !== item.id)
   const restrictedInvoice = kind === 'invoice' && (item.paid > 0 || data.payments.some(payment => payment.invoiceId === item.id))
   const blockedCategory = products.length > 0 && !alternatives.length
-  const name = item.number || item.name || money(item.amount)
+  const name = item.number || item.name || item.email || money(item.amount)
   const detail = {
     asset: 'The asset will be removed from active inventory. Its stock movements and invoice history will be retained.',
     category: blockedCategory ? 'Add another category before deleting this category or move its assets first.' : 'This category will be removed from the workspace.',
     customer: 'This contact will be removed from Users. Existing invoices will retain their billing details.',
     invoice: !postsSale(item) ? 'The document will be removed from the workspace. Its number will remain reserved.' : restrictedInvoice ? 'Delete its recorded payments in Invoice Collections before deleting this document.' : 'The quantities will be returned to stock. The document number will remain reserved.',
-    payment: 'The payment will be removed from collections, and the outstanding invoice balance will increase by this amount.'
+    payment: 'The payment will be removed from collections, and the outstanding invoice balance will increase by this amount.',
+    staff: 'This person will lose access to this workspace immediately. You can restore access by assigning a new role to their existing sign-in account.'
   }[kind]
   return <Shell title={label} close={close}>
-    <Form close={close} label={label} danger disabled={restrictedInvoice || blockedCategory} submit={values => save(type, values, noun + ' deleted.')}>
+    <Form close={close} label={label} danger disabled={restrictedInvoice || blockedCategory} submit={values => save(type, kind === 'staff' ? { email: item.email } : values, noun + ' deleted.')}>
       <p>Delete <strong>{name}</strong>?</p><p className="delete-detail">{detail}</p>
       {products.length > 0 && alternatives.length > 0 && <Field label={'Move ' + products.length + (products.length === 1 ? ' asset' : ' assets') + ' to'}>
         <select name="replacement" required defaultValue=""><option value="" disabled>Select another category</option>{alternatives.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select>

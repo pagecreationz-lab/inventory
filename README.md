@@ -83,6 +83,8 @@ The Supabase migration creates one versioned workspace row. The Node API checks 
 
 To replace a manager’s password, select **Users → Manager portal → Edit role → Reset password** for that manager. Enter and confirm the new password. The manager signs in with the same email and the new password.
 
+To revoke staff access, use **Delete** beside the account in its role list. Assign a new role to the existing sign-in account to restore access.
+
 Admins and managers can edit or delete assets, categories, customer contacts, invoices, and payments. A category with active assets requires a replacement category. Invoice changes adjust stock, and deleting an invoice returns its items to stock. Delete any linked payments first. Each save immediately persists to Supabase when connected, or to the local workspace file in local mode. Open workspaces refresh when focused and while visible.
 
 ## GST Tax Invoice
