@@ -3,7 +3,7 @@ import { ArrowDownToLine, ChevronRight, CreditCard, FileText, Mail, Package, Plu
 import { Badge, ProductIcon, Table, dateLabel, gap, money, net, rounded, stockStatus } from './pages'
 import { defaultBrand, fitLogo, invoiceBillFrom, invoiceBrand, invoiceStyles, logoMaxBytes, minimumLogoScale, readableAccent, templateAccent, visibleBrandName } from '../shared/branding'
 import { gstAmounts, gstDisplaySections, gstQuantities, gstSections, gstTemplate, inrInWords } from '../shared/gst'
-import { invoiceBalanceDue, invoiceFilename, invoiceTax } from '../shared/invoice'
+import { documentStyle, documentType, documentTypes, invoiceBalanceDue, invoiceFilename, invoiceTax, postsSale, receiptLine } from '../shared/invoice'
 
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' })
 const due = () => {
@@ -69,9 +69,16 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
   }
   if (type === 'purchase') return <Purchase assets={assets} item={item} close={close} show={show} perform={perform} />
   if (type === 'category') return <Shell title={item ? 'Edit category' : 'Add category'} close={close}><Form close={close} label="Save category" submit={values => save('category', values, 'Category saved.')}><Field label="Category name" name="name" defaultValue={item?.name} required maxLength={120} autoFocus /><Field label="Description"><textarea name="description" defaultValue={item?.description} maxLength={300} rows={3} /></Field></Form></Shell>
-  if (type === 'customer') return <Shell title={item ? 'Edit customer' : 'Add customer'} close={close}><Form close={close} label="Save customer" submit={values => save('customer', values, 'Customer saved.')}><Field label="Customer name" name="name" defaultValue={item?.name} required maxLength={120} autoFocus /><Field label="Company" name="company" defaultValue={item?.company} maxLength={120} /><Field label="Email" name="email" type="email" defaultValue={item?.email} maxLength={254} /></Form></Shell>
+  if (type === 'customer') return <Shell title={item ? 'Edit customer' : 'Add customer'} close={close}>
+    <Form close={close} label="Save customer" submit={values => save('customer', values, 'Customer saved.')}>
+      <Field label="Customer name" name="name" defaultValue={item?.name} required maxLength={120} autoFocus />
+      <Field label="Company" name="company" defaultValue={item?.company} maxLength={120} />
+      <Field label="Email" name="email" type="email" defaultValue={item?.email} maxLength={254} />
+      <Field label="Customer address"><textarea name="address" defaultValue={item?.address} rows="3" maxLength={300} autoComplete="street-address" /></Field>
+    </Form>
+  </Shell>
   if (type === 'staff') return <Shell title="Assign workspace role" close={close}><Form close={close} label="Save role" submit={values => save('staff', values, 'Workspace role saved.')}><Field label="Account email" name="email" type="email" defaultValue={item?.email} readOnly={Boolean(item)} required autoFocus /><Field label="Role"><select name="role" defaultValue={item?.role || 'Manager'}><option>Manager</option><option>Super admin</option><option>Disabled</option></select></Field></Form></Shell>
-  if (type === 'invoice') return <InvoiceForm invoice={item} currentPaid={data.invoices.find(invoice => invoice.id === item?.id)?.paid} assets={assets} customers={customers} brand={data.branding} close={close} show={show} perform={perform} prepareLogo={prepareLogo} />
+  if (type === 'invoice') return <DocumentForm invoice={item} data={data} close={close} show={show} perform={perform} prepareLogo={prepareLogo} />
   if (type === 'branding') return <BrandingForm brand={data.branding} close={close} perform={perform} prepareLogo={prepareLogo} />
   if (type === 'payment' || type === 'payment-edit') {
     const existing = type === 'payment-edit' ? item : null
@@ -83,8 +90,9 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
   if (type === 'email') {
     const customer = customers.find(customer => customer.id === item.customer.id)
     const customerEmail = customer?.email
-    return <Shell title={'Email invoice · ' + item.number} close={close}>
-      {emailConfigured && customerEmail ? <Form close={close} label="Send invoice" submit={() => email(item)}><p className="form-note">Send {invoiceFilename(item.number)} to <strong>{customerEmail}</strong>.</p></Form> :
+    const label = documentStyle(item).label.toLowerCase()
+    return <Shell title={'Email ' + label + ' · ' + item.number} close={close}>
+      {emailConfigured && customerEmail ? <Form close={close} label={'Send ' + label} submit={() => email(item)}><p className="form-note">Send {invoiceFilename(item.number)} to <strong>{customerEmail}</strong>.</p></Form> :
         <div className="modal-content"><p>{!customer ? 'This customer was deleted from the workspace.' : !customerEmail ? 'Add an email address to this customer record to send their invoice.' : 'Connect Supabase and configure an SMTP provider to send invoice emails.'}</p><div className="modal-actions"><Action onClick={close}>Close</Action>{customer && !customerEmail && <Action primary onClick={() => show('customer', customer)}>Edit customer</Action>}</div></div>}
     </Shell>
   }
@@ -93,7 +101,8 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
 
 function DeleteRecord({ type, item, data, close, save }) {
   const kind = type.replace('-delete', '')
-  const label = 'Delete ' + kind
+  const noun = kind === 'invoice' ? documentStyle(item).label : kind[0].toUpperCase() + kind.slice(1)
+  const label = 'Delete ' + noun.toLowerCase()
   const products = kind === 'category' ? data.assets.filter(asset => asset.category === item.id) : []
   const alternatives = data.categories.filter(category => category.id !== item.id)
   const restrictedInvoice = kind === 'invoice' && (item.paid > 0 || data.payments.some(payment => payment.invoiceId === item.id))
@@ -103,11 +112,11 @@ function DeleteRecord({ type, item, data, close, save }) {
     asset: 'The asset will be removed from active inventory. Its stock movements and invoice history will be retained.',
     category: blockedCategory ? 'Add another category before deleting this category or move its assets first.' : 'This category will be removed from the workspace.',
     customer: 'This contact will be removed from Users. Existing invoices will retain their billing details.',
-    invoice: restrictedInvoice ? 'Delete its recorded payments in Invoice Collections before deleting this invoice.' : 'The invoiced quantities will be returned to stock. The invoice number will remain reserved.',
+    invoice: !postsSale(item) ? 'The document will be removed from the workspace. Its number will remain reserved.' : restrictedInvoice ? 'Delete its recorded payments in Invoice Collections before deleting this document.' : 'The quantities will be returned to stock. The document number will remain reserved.',
     payment: 'The payment will be removed from collections, and the outstanding invoice balance will increase by this amount.'
   }[kind]
   return <Shell title={label} close={close}>
-    <Form close={close} label={label} danger disabled={restrictedInvoice || blockedCategory} submit={values => save(type, values, kind[0].toUpperCase() + kind.slice(1) + ' deleted.')}>
+    <Form close={close} label={label} danger disabled={restrictedInvoice || blockedCategory} submit={values => save(type, values, noun + ' deleted.')}>
       <p>Delete <strong>{name}</strong>?</p><p className="delete-detail">{detail}</p>
       {products.length > 0 && alternatives.length > 0 && <Field label={'Move ' + products.length + (products.length === 1 ? ' asset' : ' assets') + ' to'}>
         <select name="replacement" required defaultValue=""><option value="" disabled>Select another category</option>{alternatives.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select>
@@ -230,7 +239,17 @@ function Purchase({ assets, item, close, show, perform }) {
 
 let nextLine = 0
 const newLine = () => ({ key: ++nextLine, assetId: '', quantity: 1, discount: 0, hsn: '', partNumber: '', shipped: '', unit: 'PCS', gstRate: '', description: '' })
-function InvoiceForm({ invoice, currentPaid, assets, customers, brand, close, show, perform, prepareLogo }) {
+function DocumentForm({ invoice, data, close, show, perform, prepareLogo }) {
+  const [type, setType] = useState(() => documentType(invoice))
+  const selector = <Field label="Document type"><select value={type} disabled={Boolean(invoice)} onChange={event => setType(event.target.value)}>
+    {Object.entries(documentTypes).map(([id, type]) => <option key={id} value={id}>{type.label}</option>)}
+  </select></Field>
+  if (type === 'receipt') return <ReceiptForm invoice={invoice} data={data} selector={selector} close={close} perform={perform} />
+  return <InvoiceForm type={type} selector={selector} invoice={invoice} currentPaid={data.invoices.find(record => record.id === invoice?.id)?.paid}
+    assets={data.assets} customers={data.customers} brand={data.branding} close={close} show={show} perform={perform} prepareLogo={prepareLogo} />
+}
+
+function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, brand, close, show, perform, prepareLogo }) {
   const previewRef = useRef(null)
   const [lines, setLines] = useState(() => invoice
     ? invoice.lines.map((line, sourceIndex) => ({ ...newLine(), ...line, sourceIndex }))
@@ -250,18 +269,26 @@ function InvoiceForm({ invoice, currentPaid, assets, customers, brand, close, sh
     supplierName: visibleBrandName(brand.businessName) || '', supplierAddress: brand.invoiceAddress, supplierEmail: brand.supportEmail,
     ...invoice?.gst
   }))
+  const { label, dueLabel } = documentTypes[type]
+  const noun = label.toLowerCase()
+  const sale = postsSale({ type })
+  const purchaseOrder = type === 'purchase-order'
+  const recipient = purchaseOrder ? 'Supplier' : 'Customer'
+  const template = !sale && draft.template === gstTemplate ? 'Modern' : draft.template
   const stockById = new Map(assets.map(asset => [asset.id, asset.stock]))
   for (const line of invoice?.lines || []) stockById.set(line.assetId, (stockById.get(line.assetId) || 0) + line.quantity)
-  const available = assets.filter(asset => stockById.get(asset.id) > 0)
+  const available = sale ? assets.filter(asset => stockById.get(asset.id) > 0) : assets
   const assetById = new Map(assets.map(asset => [asset.id, asset]))
   const selectedAsset = line => line.sourceIndex != null ? invoice?.lines[line.sourceIndex] : assetById.get(line.assetId)
   const customerOptions = invoice && !customers.some(customer => customer.id === invoice.customer.id)
     ? [invoice.customer, ...customers] : customers
+  const priceOf = (line, asset) => purchaseOrder ? (line.unitPrice ?? (line.sourceIndex != null ? asset?.price : asset?.cost) ?? '') : asset?.price
   const previewLines = lines.flatMap(line => {
     const asset = selectedAsset(line)
-    return asset ? [{ ...line, name: asset.name, price: asset.price, total: rounded(asset.price * (1 - Number(line.discount) / 100) * Number(line.quantity)) }] : []
+    const price = Number(priceOf(line, asset))
+    return asset ? [{ ...line, name: asset.name, price, total: rounded(price * (1 - Number(line.discount) / 100) * Number(line.quantity)) }] : []
   })
-  const isGst = draft.template === gstTemplate
+  const isGst = template === gstTemplate
   const gstTax = isGst ? gstAmounts(previewLines, gst.mode, gst.roundOff, gst.reverseCharge) : null
   const tax = isGst ? null : invoiceTax(previewLines, Number(draft.taxRate) || 0)
   const total = (gstTax || tax).total
@@ -270,25 +297,33 @@ function InvoiceForm({ invoice, currentPaid, assets, customers, brand, close, sh
   const prerequisites = !invoice && (!customers.length || !available.length)
   const customer = invoice?.customer.id === draft.customerId ? invoice.customer : customerOptions.find(customer => customer.id === draft.customerId)
   const paid = currentPaid ?? invoice?.paid ?? 0
+  function changeCustomer(event) {
+    const customerId = event.target.value
+    const address = customerOptions.find(customer => customer.id === customerId)?.address?.slice(0, 240) || ''
+    setGst(current => !current.billingAddress || current.billingAddress === customer?.address?.slice(0, 240) ? { ...current, billingAddress: address } : current)
+    updateDraft('customerId', customerId)
+  }
   function update(line, fields) { setLines(current => current.map(item => item.key === line.key ? { ...item, ...fields } : item)) }
   function changeAsset(line, assetId) {
-    update(line, { assetId, sourceIndex: null, discount: assetById.get(assetId)?.discount ?? 0, hsn: '', partNumber: '', shipped: '', unit: 'PCS', gstRate: '', description: '' })
+    update(line, { assetId, sourceIndex: null, unitPrice: undefined, discount: purchaseOrder ? 0 : assetById.get(assetId)?.discount ?? 0, hsn: '', partNumber: '', shipped: '', unit: 'PCS', gstRate: '', description: '' })
   }
   const handle = key => event => updateDraft(key, event.target.value)
-  const templatePicker = <Field label="PDF template"><select value={draft.template} onChange={handle('template')}>{Object.keys(invoiceStyles).map(template => <option key={template}>{template}</option>)}</select></Field>
-  return <Shell title={invoice ? 'Edit invoice · ' + invoice.number : 'New invoice'} close={close} composer><div className="invoice-composer">
-    <Form close={close} label={invoice ? 'Save invoice' : 'Create invoice'} disabled={prerequisites || reading} submit={() => perform('invoice', {
-      ...draft, lines, ...(isGst ? { gst } : { billFrom }), ...(invoice ? { id: invoice.id, revision: invoice.revision ?? null } : {})
-    }, invoice ? 'Invoice updated.' : 'Invoice created and stock updated.')}>
-      {prerequisites && <div className="form-note"><span>{!customers.length ? 'Add a customer to create an invoice.' : 'Add or restock a product to create an invoice.'}</span><Action onClick={() => show(!customers.length ? 'customer' : (assets.length ? 'purchase' : 'asset'))}>{!customers.length ? 'Add customer' : (assets.length ? 'Record purchase' : 'Add asset')}</Action></div>}
-      <div className="form-grid"><Field label="Customer"><select value={draft.customerId} onChange={handle('customerId')} required disabled={paid > 0}><option value="" disabled>Select customer</option>{customerOptions.map(customer => <option key={customer.id} value={customer.id}>{customer.company ? customer.company + ' · ' : ''}{customer.name}</option>)}</select></Field>
+  const templatePicker = <Field label="PDF template"><select value={template} onChange={handle('template')}>{Object.keys(invoiceStyles).filter(template => sale || template !== gstTemplate).map(template => <option key={template}>{template}</option>)}</select></Field>
+  return <Shell title={invoice ? 'Edit ' + noun + ' · ' + invoice.number : 'New ' + noun} close={close} composer><div className="invoice-composer">
+    <Form close={close} label={invoice ? 'Save ' + noun : 'Create ' + noun} disabled={prerequisites || reading} submit={() => perform('invoice', {
+      ...draft, type, template, lines: purchaseOrder ? lines.map(line => ({ ...line, unitPrice: priceOf(line, selectedAsset(line)) })) : lines,
+      ...(isGst ? { gst } : { billFrom }), ...(invoice ? { id: invoice.id, revision: invoice.revision ?? null } : {})
+    }, invoice ? label + ' updated.' : sale ? label + ' created and stock updated.' : label + ' created.')}>
+      {selector}
+      {prerequisites && <div className="form-note"><span>{!customers.length ? 'Add a contact for this document.' : sale ? 'Add or restock a product for this document.' : 'Add a product for this document.'}</span><Action onClick={() => show(!customers.length ? 'customer' : (assets.length ? 'purchase' : 'asset'))}>{!customers.length ? 'Add customer' : (assets.length ? 'Record purchase' : 'Add asset')}</Action></div>}
+      <div className="form-grid"><Field label={recipient}><select value={draft.customerId} onChange={changeCustomer} required disabled={paid > 0}><option value="" disabled>Select {recipient.toLowerCase()}</option>{customerOptions.map(customer => <option key={customer.id} value={customer.id}>{customer.company ? customer.company + ' · ' : ''}{customer.name}</option>)}</select></Field>
         {templatePicker}</div>
       {!isGst && <div className="form-grid">
-        <Field label="Invoice number" value={draft.number} maxLength={32} placeholder={invoice?.number || 'Auto-generated'} onChange={handle('number')} />
+        <Field label={label + ' number'} value={draft.number} maxLength={32} placeholder={invoice?.number || 'Auto-generated'} onChange={handle('number')} />
         <Field label="Tax rate (%)" type="number" min="0" max="100" step="0.01" value={draft.taxRate} placeholder="0" onChange={handle('taxRate')} />
       </div>}
       <button type="button" className="button secondary preview-jump" onClick={() => { previewRef.current.focus({ preventScroll: true }); previewRef.current.scrollIntoView({ block: 'start' }) }}><FileText size={16} /> View template preview</button>
-      <div className="form-grid"><Field label="Invoice date" type="date" max={today()} value={draft.date} onChange={handle('date')} required /><Field label="Due date" type="date" min={draft.date} value={draft.dueDate} onChange={handle('dueDate')} required /></div>
+      <div className="form-grid"><Field label={label + ' date'} type="date" max={today()} value={draft.date} onChange={handle('date')} required /><Field label={dueLabel} type="date" min={draft.date} value={draft.dueDate} onChange={handle('dueDate')} required /></div>
       <fieldset className="invoice-appearance">
         <legend>Invoice appearance</legend>
         <div className="form-grid">
@@ -312,24 +347,65 @@ function InvoiceForm({ invoice, currentPaid, assets, customers, brand, close, sh
         </div>
         <Field label="Billing address"><textarea rows="2" maxLength={240} value={billFrom.address} onChange={updateBillFrom('address')} /></Field>
       </fieldset>}
-      <div className="invoice-line-section"><h3>Invoice items</h3>{isGst && <p className="gst-form-hint">Selling prices exclude GST. Use the GST rate that applies to each item.</p>}{lines.map(line => {
+      <div className="invoice-line-section"><h3>{label} items</h3>{isGst && <p className="gst-form-hint">Selling prices exclude GST. Use the GST rate that applies to each item.</p>}{lines.map(line => {
         const asset = selectedAsset(line)
         const archived = asset && !assetById.has(line.assetId)
         return <div className="invoice-line" key={line.key}>
-          <Field label="Product"><select value={line.assetId} required onChange={event => changeAsset(line, event.target.value)}><option value="" disabled>Select product</option>{archived && <option value={line.assetId}>{asset.name} (deleted)</option>}{available.map(product => <option key={product.id} value={product.id}>{product.name} ({stockById.get(product.id)} available)</option>)}</select></Field>
-          <Field label="Qty" type="number" min="1" max={archived ? asset.quantity : stockById.get(line.assetId)} value={line.quantity} onChange={event => update(line, { quantity: event.target.value })} required />
+          <Field label="Product"><select value={line.assetId} required onChange={event => changeAsset(line, event.target.value)}><option value="" disabled>Select product</option>{archived && <option value={line.assetId}>{asset.name} (deleted)</option>}{available.map(product => <option key={product.id} value={product.id}>{product.name}{sale ? ' (' + stockById.get(product.id) + ' available)' : ''}</option>)}</select></Field>
+          <Field label="Qty" type="number" min="1" max={sale ? (archived ? asset.quantity : stockById.get(line.assetId)) : 1e6} value={line.quantity} onChange={event => update(line, { quantity: event.target.value })} required />
           <Field label="Discount %" type="number" min="0" max="100" step="0.01" value={line.discount} onChange={event => update(line, { discount: event.target.value })} required />
           <button className="icon-button" type="button" aria-label="Remove item" disabled={lines.length === 1} onClick={() => setLines(current => current.filter(item => item.key !== line.key))}><Trash2 size={17} /></button>
-          {asset && <small className="line-price">{money(asset.price)} per unit</small>}
+          {asset && (purchaseOrder ? <div className="line-price"><Field label="Unit purchase cost (₹)" type="number" min="0" step="0.01" value={priceOf(line, asset)} onChange={event => update(line, { unitPrice: event.target.value })} required /></div> : <small className="line-price">{money(asset.price)} per unit</small>)}
           {isGst && <GstLineFields line={line} update={value => update(line, value)} />}
         </div>
       })}<Action onClick={() => setLines(current => [...current, newLine()])} disabled={lines.length >= 100 || !available.length}><Plus size={16} /> Add item</Action></div>
-      <Field label="Invoice notes"><textarea value={draft.notes} onChange={handle('notes')} rows="2" maxLength={1000} /></Field>
+      <Field label={label + ' notes'}><textarea value={draft.notes} onChange={handle('notes')} rows="2" maxLength={1000} /></Field>
       {tax?.rate > 0 && <div className="form-note"><span>Subtotal <strong>{money(tax.subtotal)}</strong></span><span>Tax ({tax.rate}%) <strong>{money(tax.amount)}</strong></span></div>}
-      <p className="form-note">Invoice total <strong>{money(total)}</strong></p>
+      <p className="form-note">{label} total <strong>{money(total)}</strong></p>
     </Form>
-    {gstTax ? <GstPreview previewRef={previewRef} brand={previewBrand} draft={draft} customer={customer} gst={gst} tax={gstTax} invoice={invoice} paid={paid} onLogoScale={value => updateDraft('logoScale', value)} /> : <InvoicePreview previewRef={previewRef} brand={previewBrand} draft={draft} customer={customer} billFrom={billFrom} lines={previewLines} tax={tax} number={invoiceNumber} paid={paid} onLogoScale={value => updateDraft('logoScale', value)} />}
+    {gstTax ? <GstPreview previewRef={previewRef} type={type} brand={previewBrand} draft={draft} customer={customer} gst={gst} tax={gstTax} invoice={invoice} paid={paid} onLogoScale={value => updateDraft('logoScale', value)} /> : <InvoicePreview previewRef={previewRef} type={type} brand={previewBrand} draft={{ ...draft, template }} customer={customer} billFrom={billFrom} lines={previewLines} tax={tax} number={invoiceNumber} paid={paid} onLogoScale={value => updateDraft('logoScale', value)} />}
   </div></Shell>
+}
+
+function ReceiptForm({ invoice, data, selector, close, perform }) {
+  const [paymentId, setPaymentId] = useState(invoice?.receipt.paymentId || '')
+  const [draft, setDraft] = useState(() => ({
+    number: invoice?.number || '', template: invoice?.template || 'Modern', notes: invoice?.notes || '', logoScale: invoice?.logoScale
+  }))
+  const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
+  const issued = new Set((data.documents || []).filter(record => record.id !== invoice?.id).map(record => record.receipt?.paymentId))
+  const invoiceMap = new Map(data.invoices.map(invoice => [invoice.id, invoice]))
+  const payments = data.payments.filter(payment => !issued.has(payment.id) && invoiceMap.has(payment.invoiceId))
+  const payment = payments.find(payment => payment.id === paymentId)
+  const source = invoiceMap.get(payment?.invoiceId)
+  const branding = invoiceBrand(data.branding, invoice || source || {})
+  const logoScale = draft.logoScale ?? source?.logoScale ?? 100
+  return <Shell title={invoice ? 'Edit receipt · ' + invoice.number : 'New receipt'} close={close} composer>
+    <div className="invoice-composer">
+      <Form close={close} label={invoice ? 'Save receipt' : 'Create receipt'} disabled={!payment} submit={() => perform('invoice', {
+        ...draft, type: 'receipt', paymentId, logoScale, ...(invoice ? { id: invoice.id, revision: invoice.revision ?? null } : {})
+      }, invoice ? 'Receipt updated.' : 'Receipt created.')}>
+        {selector}
+        <Field label="Recorded payment"><select value={paymentId} disabled={Boolean(invoice)} required onChange={event => setPaymentId(event.target.value)}>
+          <option value="" disabled>Select recorded payment</option>
+          {payments.map(payment => <option key={payment.id} value={payment.id}>{invoiceMap.get(payment.invoiceId).number} · {dateLabel(payment.date)} · {money(payment.amount)}</option>)}
+        </select></Field>
+        {!payments.length && <p className="form-note">Record a payment in Invoice Collections before issuing a receipt.</p>}
+        <div className="form-grid">
+          <Field label="Receipt number" maxLength={32} placeholder="Auto-generated" value={draft.number} onChange={event => set('number', event.target.value)} />
+          <Field label="PDF template"><select value={draft.template} onChange={event => set('template', event.target.value)}>
+            {Object.keys(invoiceStyles).filter(template => template !== gstTemplate).map(template => <option key={template}>{template}</option>)}
+          </select></Field>
+        </div>
+        <Field label="Receipt notes"><textarea rows="2" maxLength={1000} value={draft.notes} onChange={event => set('notes', event.target.value)} /></Field>
+      </Form>
+      <InvoicePreview type="receipt" brand={branding} draft={{ ...draft, logoScale, date: payment?.date }}
+        customer={source?.customer} billFrom={invoiceBillFrom(data.branding, invoice || source)}
+        lines={payment ? [receiptLine(source.number, payment.amount)] : []} tax={{ rate: 0, total: payment?.amount ?? 0 }}
+        number={draft.number.trim() || invoice?.number || 'Draft'} receipt={payment ? { invoiceNumber: source.number, sourceType: documentType(source), method: payment.method } : null}
+        onLogoScale={value => set('logoScale', value)} />
+    </div>
+  </Shell>
 }
 
 function GstFields({ gst, setGst }) {
@@ -393,7 +469,7 @@ function InvoiceLogo({ logo, percent }) {
   />
 }
 
-function GstPreview({ previewRef, brand, draft, customer, gst, tax, invoice, paid, onLogoScale }) {
+function GstPreview({ previewRef, type, brand, draft, customer, gst, tax, invoice, paid, onLogoScale }) {
   const [supplier, buyer, shipping, references, ...extras] = gstDisplaySections(gst, customer)
   const meta = { ...references, entries: [['Invoice No.', invoice?.number || 'Draft'], ['Dated', draft.date], ['Due date', draft.dueDate], ['Reverse charge', gst.reverseCharge ? 'Yes' : 'No'], ...references.entries] }
   const parties = [{ ...supplier, title: 'Bill From (Supplier)' }, { ...buyer, title: 'Bill To (Buyer)' }, meta, shipping.entries.length ? shipping : { ...shipping, entries: [['Delivery address', 'Same as billing']] }]
@@ -406,7 +482,7 @@ function GstPreview({ previewRef, brand, draft, customer, gst, tax, invoice, pai
     <div className="preview-label"><span><FileText size={16} /> Template preview</span><strong>{gstTemplate}</strong></div>
     {brand.logo && <LogoSizeControl value={draft.logoScale} onChange={onLogoScale} />}
     <article className="preview-paper preview-banner preview-solid gst-preview" style={{ '--template-accent': templateAccent(brand) }}>
-      <div className="preview-head"><div className="preview-company">{brand.logo && <InvoiceLogo logo={brand.logo} percent={draft.logoScale} />}</div><div><strong>TAX INVOICE</strong><small>{invoice?.number || 'Draft'}</small></div></div>
+      <div className="preview-head"><div className="preview-company">{brand.logo && <InvoiceLogo logo={brand.logo} percent={draft.logoScale} />}</div><div><strong>{type === 'bill' ? 'TAX BILL' : 'TAX INVOICE'}</strong><small>{invoice?.number || 'Draft'}</small></div></div>
       <div className="gst-preview-parties">{parties.map(({ title, entries }) => <GstPreviewInfo key={title} title={title} entries={entries} />)}</div>
       <div className="gst-table-scroll" tabIndex="0" aria-label="GST invoice items">
         <table aria-label="Preview GST line items"><thead><tr>{['#', 'Description', 'HSN / SAC', 'Quantity', 'Unit rate', 'Disc.', 'GST', 'Taxable amt'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -435,33 +511,37 @@ function GstPreviewInfo({ title, entries }) {
   return <section className="gst-preview-info"><strong>{title}</strong>{entries.length ? <dl>{entries.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> : <p className="preview-placeholder">—</p>}</section>
 }
 
-function InvoicePreview({ previewRef, brand, draft, customer, billFrom, lines, tax, number, paid, onLogoScale }) {
+function InvoicePreview({ previewRef, type, brand, draft, customer, billFrom, lines, tax, number, receipt, paid, onLogoScale }) {
   const style = invoiceStyles[draft.template]
+  const document = documentTypes[type]
   const classes = [style.banner && 'preview-banner', style.serif && 'preview-serif', style.filledTable && 'preview-solid'].filter(Boolean).join(' ')
   const format = invoiceCurrency
   const seller = [billFrom.name, billFrom.address, billFrom.email].filter(Boolean)
-  const balance = invoiceBalanceDue(tax.total, paid)
+  const balance = postsSale({ type }) ? invoiceBalanceDue(tax.total, paid) : null
   return <aside ref={previewRef} tabIndex={-1} className="preview-pane" aria-label="Invoice template preview">
     <div className="preview-label"><span><FileText size={16} /> Template preview</span><strong>{draft.template}</strong></div>
     {brand.logo && <LogoSizeControl value={draft.logoScale} onChange={onLogoScale} />}
     <article className={'preview-paper ' + classes} style={{ '--template-accent': templateAccent(brand) }}>
       <div className="preview-head">
         <div className="preview-company">{brand.logo && <InvoiceLogo logo={brand.logo} percent={draft.logoScale} />}</div>
-        <div><strong>INVOICE</strong><small>{number}</small></div>
+        <div><strong>{document.label.toUpperCase()}</strong><small>{number}</small></div>
       </div>
       <div className="preview-parties">
         <div className="preview-billing">
           <section><strong>BILL FROM</strong>{seller.length ? seller.map((value, index) => <span key={index}>{value}</span>) : <span className="preview-placeholder">Enter billing details</span>}</section>
-          <section><strong>BILL TO</strong>{customer ? <><span>{customer.name}</span>{customer.company && <span>{customer.company}</span>}{customer.email && <span>{customer.email}</span>}</> : <span className="preview-placeholder">Select a customer</span>}</section>
+          <section><strong>{type === 'purchase-order' ? 'SUPPLIER' : 'BILL TO'}</strong>{customer
+            ? [customer.name, customer.company, customer.address, customer.email].filter(Boolean).map((value, index) => <span key={index}>{value}</span>)
+            : <span className="preview-placeholder">{type === 'receipt' ? 'Select a payment' : 'Select a ' + (type === 'purchase-order' ? 'supplier' : 'customer')}</span>}</section>
         </div>
-        <div><span>Issued {draft.date || '—'}</span><span>Due {draft.dueDate || '—'}</span></div>
+        <div>{type === 'receipt' ? <><span>Payment date {draft.date || '—'}</span>{receipt && <><span>{documentStyle({ type: receipt.sourceType }).label} {receipt.invoiceNumber}</span><span>Method {receipt.method}</span></>}</> :
+          <><span>Issued {draft.date || '—'}</span><span>{document.dueLabel} {draft.dueDate || '—'}</span></>}</div>
       </div>
       <table aria-label="Preview line items"><thead><tr>{['Item', 'Qty', 'Unit price', 'Disc.', 'Total'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{lines.length ? lines.map(line => <tr key={line.key}><td>{line.name}</td><td>{line.quantity}</td><td>{format(line.price)}</td><td>{line.discount}%</td><td>{format(line.total)}</td></tr>) : <tr><td className="preview-placeholder" colSpan="5">Add an item to preview the sale.</td></tr>}</tbody>
+        <tbody>{lines.length ? lines.map((line, index) => <tr key={line.key ?? index}><td>{line.name}</td><td>{line.quantity}</td><td>{format(line.price)}</td><td>{line.discount}%</td><td>{format(line.total)}</td></tr>) : <tr><td className="preview-placeholder" colSpan="5">{type === 'receipt' ? 'Select a payment to preview the receipt.' : 'Add an item to preview this document.'}</td></tr>}</tbody>
       </table>
       <div className="preview-totals">
         {tax.rate > 0 && <><span>Subtotal INR {format(tax.subtotal)}</span><span>Tax ({tax.rate}%) INR {format(tax.amount)}</span></>}
-        <strong>Total INR {format(tax.total)}</strong>
+        <strong>{type === 'receipt' ? 'Amount Received' : 'Total'} INR {format(tax.total)}</strong>
         {balance !== null && <span>Balance Due INR {format(balance)}</span>}
       </div>
       {draft.notes && <p className="preview-notes">{draft.notes}</p>}
@@ -470,9 +550,12 @@ function InvoicePreview({ previewRef, brand, draft, customer, billFrom, lines, t
 }
 
 function InvoiceInfo({ invoice, payments, close, show, pdf }) {
+  const label = documentStyle(invoice).label
+  const noun = label.toLowerCase()
+  const sale = postsSale(invoice)
   return <Shell title={invoice.number} close={close} wide><div className="modal-content">
-    <div className="detail-product"><span className="product-icon sage"><FileText size={20} /></span><div><h3>{invoice.customer.company || invoice.customer.name}</h3><p>{invoice.customer.name} · Due {dateLabel(invoice.dueDate)}</p></div><Badge text={invoice.status} /></div>
-    <div className="detail-grid">{[['Issued', dateLabel(invoice.date)], ['Template', invoice.template], ['Total', money(invoice.total)], ['Paid', money(invoice.paid)], ['Balance due', money(gap(invoice))], ['Last emailed', dateLabel(invoice.sentAt)]].map(([key, value]) => <div key={key}><small>{key}</small><strong>{value}</strong></div>)}</div>
+    <div className="detail-product"><span className="product-icon sage"><FileText size={20} /></span><div><h3>{invoice.customer.company || invoice.customer.name}</h3><p>{label} · {invoice.receipt ? invoice.receipt.invoiceNumber + ' · ' + invoice.receipt.method : documentStyle(invoice).dueLabel + ' ' + dateLabel(invoice.dueDate)}</p></div><Badge text={invoice.status} /></div>
+    <div className="detail-grid">{[['Issued', dateLabel(invoice.date)], ['Template', invoice.template], [invoice.receipt ? 'Amount received' : 'Total', money(invoice.total)], ...(sale ? [['Paid', money(invoice.paid)], ['Balance due', money(gap(invoice))]] : []), ['Last emailed', dateLabel(invoice.sentAt)]].map(([key, value]) => <div key={key}><small>{key}</small><strong>{value}</strong></div>)}</div>
     {invoice.gst && <div className="form-note"><span>Taxable value <strong>{money(invoice.gst.taxable)}</strong></span>{invoice.gst.taxes.map(tax => <span key={tax.label}>{tax.label} <strong>{money(tax.amount)}</strong></span>)}{invoice.gst.reverseCharge && <span>GST payable by the recipient</span>}</div>}
     {invoice.tax && <div className="form-note"><span>Subtotal <strong>{money(invoice.tax.subtotal)}</strong></span><span>Tax ({invoice.tax.rate}%) <strong>{money(invoice.tax.amount)}</strong></span></div>}
     <Table columns={invoice.gst ? ['Product', 'HSN / SAC', 'Qty', 'Discount', 'GST rate', 'Taxable amount'] : ['Product', 'Qty', 'Discount', 'Total']} rows={invoice.lines.map((line, index) => ({
@@ -481,7 +564,7 @@ function InvoiceInfo({ invoice, payments, close, show, pdf }) {
     }))} />
     {invoice.notes && <p>{invoice.notes}</p>}
     {payments.length > 0 && <p className="form-note">Payment entries <strong>{payments.length}</strong></p>}
-    <div className="modal-actions"><button type="button" className="button danger-outline" onClick={() => show('invoice-delete', invoice)}>Delete invoice</button><Action onClick={() => show('invoice', invoice)}>Edit invoice</Action><Action onClick={() => pdf(invoice)}><ArrowDownToLine size={16} /> Download PDF</Action><Action onClick={() => show('email', invoice)}><Mail size={16} /> Email invoice</Action>{gap(invoice) > 0 && <Action primary onClick={() => show('payment', invoice)}><CreditCard size={16} /> Record payment</Action>}</div>
+    <div className="modal-actions"><button type="button" className="button danger-outline" onClick={() => show('invoice-delete', invoice)}>Delete {noun}</button><Action onClick={() => show('invoice', invoice)}>Edit {noun}</Action><Action onClick={() => pdf(invoice)}><ArrowDownToLine size={16} /> Download PDF</Action><Action onClick={() => show('email', invoice)}><Mail size={16} /> Email {noun}</Action>{sale && gap(invoice) > 0 && <Action primary onClick={() => show('payment', invoice)}><CreditCard size={16} /> Record payment</Action>}</div>
   </div></Shell>
 }
 
@@ -492,7 +575,7 @@ export function SearchDialog({ data, routes, close, navigate, show }) {
   const results = [
     ...routes.filter(([, label]) => matches(label)).map(([id, label, Icon]) => ({ id, label, Icon, action: () => { close(); navigate(id) } })),
     ...(search ? data.assets.filter(asset => matches(asset.name) || matches(asset.sku)).slice(0, 6).map(asset => ({ id: asset.id, label: asset.name, meta: asset.sku, Icon: Package, action: () => show('assetInfo', asset) })) : []),
-    ...(search ? data.invoices.filter(invoice => matches(invoice.number) || matches(invoice.customer.name) || matches(invoice.customer.company)).slice(0, 6).map(invoice => ({ id: invoice.id, label: invoice.number, meta: invoice.customer.name, Icon: FileText, action: () => show('invoiceInfo', invoice) })) : [])
+    ...(search ? [...data.invoices, ...(data.documents || [])].filter(invoice => matches(invoice.number) || matches(invoice.customer.name) || matches(invoice.customer.company)).slice(0, 6).map(invoice => ({ id: invoice.id, label: invoice.number, meta: invoice.customer.name, Icon: FileText, action: () => show('invoiceInfo', invoice) })) : [])
   ]
   return <Shell title="Search workspace" close={close}><div className="modal-content"><label className="filter-search"><Search size={17} /><input autoFocus aria-label="Search workspace" placeholder="Search pages, products or invoices" value={query} onChange={event => setQuery(event.target.value)} /></label><div className="search-results">{results.length ? results.map(({ id, label, meta, Icon, action }) => <button key={id} onClick={action}><Icon size={17} /><span>{label}{meta && <small>{meta}</small>}</span><ChevronRight size={15} /></button>) : <p>No matching pages or records.</p>}</div></div></Shell>
 }

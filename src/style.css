@@ -313,6 +313,7 @@ footer i { width: 6px; height: 6px; display: inline-block; background: #5064d2; 
 .preview-parties strong { font-size: 10px; }
 .preview-billing { display: grid; gap: 12px; min-width: 0; }
 .preview-billing span { white-space: pre-line; }
+.contact-address { display: block; max-width: 230px; white-space: pre-line; overflow-wrap: anywhere; }
 .preview-logo-size { display: grid; grid-template-columns: auto minmax(70px, 1fr) auto; align-items: center; gap: 10px; margin-bottom: 12px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 13px; }
 .preview-logo-size label { font-weight: 700; }
 .preview-logo-size input { width: 100%; min-height: 24px; padding: 0; accent-color: var(--accent-strong); }

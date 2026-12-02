@@ -198,7 +198,7 @@ function receiptDetails(source, payment) {
     date: payment.date, dueDate: payment.date, customer: { ...source.customer },
     billFrom: source.billFrom,
     lines: [receiptLine(source.number, payment.amount)], total: payment.amount, paid: 0, cost: 0,
-    receipt: { invoiceId: source.id, invoiceNumber: source.number, paymentId: payment.id, method: payment.method }
+    receipt: { invoiceId: source.id, invoiceNumber: source.number, sourceType: documentType(source), paymentId: payment.id, method: payment.method }
   }
 }
 
@@ -210,12 +210,12 @@ function saveReceipt(state, body, previous) {
   const { template = 'Modern' } = body
   if (!templates.includes(template) || template === gstTemplate) fail('Select a standard PDF template for the receipt.')
   const logoScale = number(body.logoScale ?? previous?.logoScale ?? source.logoScale ?? 100, 'logo size', { min: minimumLogoScale, max: 100, integer: true })
-  const number = selectInvoiceNumber(state, previous, body.number, 'receipt')
+  const receiptNumber = selectInvoiceNumber(state, previous, body.number, 'receipt')
   const receipt = {
     logo: source.logo, logoScale: source.logoScale, accent: source.accent,
     ...previous, ...receiptDetails(source, payment), id: previous?.id || randomUUID(), type: 'receipt',
-    number, template, logoScale, revision: randomUUID(), sentAt: undefined, notes: String(body.notes ?? '').trim().slice(0, 1000),
-    ...(number !== previous?.number && previous ? { previousNumbers: [...new Set([...(previous.previousNumbers || []), previous.number])] } : {})
+    number: receiptNumber, template, logoScale, revision: randomUUID(), sentAt: undefined, notes: String(body.notes ?? '').trim().slice(0, 1000),
+    ...(previous && receiptNumber !== previous.number ? { previousNumbers: [...new Set([...(previous.previousNumbers || []), previous.number])] } : {})
   }
   if (previous) state.invoices[state.invoices.indexOf(previous)] = receipt
   else state.invoices.unshift(receipt)

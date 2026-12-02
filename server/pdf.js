@@ -45,7 +45,7 @@ export function invoicePdf(invoice, workspaceBrand) {
     const customerEnd = billingBlock(type === 'purchase-order' ? 'SUPPLIER' : 'BILL TO',
       [invoice.customer.name, invoice.customer.company, invoice.customer.address, invoice.customer.email], sellerEnd + 14)
     const details = invoice.receipt
-      ? ['Payment date  ' + invoice.date, 'Invoice  ' + invoice.receipt.invoiceNumber, 'Method  ' + invoice.receipt.method]
+      ? ['Payment date  ' + invoice.date, documentStyle({ type: invoice.receipt.sourceType }).label + '  ' + invoice.receipt.invoiceNumber, 'Method  ' + invoice.receipt.method]
       : ['Issued  ' + invoice.date, document.dueLabel + '  ' + invoice.dueDate]
     doc.text(details.join('\n'), 397, partyY + 19, right)
     let y = Math.max(partyY + 70, customerEnd + 20, doc.y + 20)

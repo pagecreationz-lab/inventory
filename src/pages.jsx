@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { ArrowDownToLine, Box, Boxes, CircleAlert, ClipboardList, CreditCard, FileText, Laptop, Layers3, Monitor, MoreHorizontal, Package, Pencil, Plus, Search, Tag, Trash2, TrendingUp, Wallet } from 'lucide-react'
+import { documentStyle, documentType, documentTypes } from '../shared/invoice'
 
 export const money = (value, options = {}) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0, ...options }).format(value)
 export const compact = value => money(value, { notation: 'compact', maximumFractionDigits: 1 })
@@ -153,7 +154,8 @@ function AssetTable({ data, assets, show, simple }) {
 
 function RecordActions({ kind, item, show }) {
   const name = item.name || item.number
-  const label = name ? kind + ' ' + name : kind
+  const noun = kind === 'invoice' ? documentStyle(item).label.toLowerCase() : kind
+  const label = name ? noun + ' ' + name : noun
   return <span className="row-actions">
     <button className="icon-button" aria-label={'Edit ' + label} title={'Edit ' + label} onClick={() => show(kind === 'payment' ? 'payment-edit' : kind, item)}><Pencil size={16} /></button>
     <button className="icon-button icon-delete" aria-label={'Delete ' + label} title={'Delete ' + label} onClick={() => show(kind + '-delete', item)}><Trash2 size={16} /></button>
@@ -176,6 +178,7 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
   const [stock, setStock] = useState(filter)
   const [tab, setTab] = useState({ assets: 'Products', users: 'Customers', collections: 'Receivables' }[route] || '')
   const [invoiceState, setInvoiceState] = useState('')
+  const [typeFilter, setTypeFilter] = useState('')
   const { assets, categories, customers, invoices, staff, actor, payments, emails } = data
   const admin = actor.role === 'Super admin'
   if (route === 'assets') {
@@ -199,9 +202,9 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
     {tab === 'Customers' && <Button variant="primary" onClick={() => show('customer')}><Plus size={18} /> Add customer</Button>}
     {tab === 'Super admin' && <Button variant="primary" onClick={() => show('staff')}><Plus size={18} /> Assign role</Button>}
   </PageHead><Tabs options={['Customers', 'Manager portal', ...(admin ? ['Super admin'] : [])]} active={tab} onChange={setTab} />
-    {tab === 'Customers' && <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search customers" /></div><Table columns={['Customer', 'Company', 'Email', 'Invoices', 'Outstanding', '']} rows={customers.filter(customer => includes(query, customer.name, customer.company, customer.email)).map(customer => {
+    {tab === 'Customers' && <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search customers" /></div><Table columns={['Customer', 'Company', 'Email', 'Address', 'Invoices', 'Outstanding', '']} rows={customers.filter(customer => includes(query, customer.name, customer.company, customer.email, customer.address)).map(customer => {
       const related = invoices.filter(invoice => invoice.customer.id === customer.id)
-      return { id: customer.id, cells: [<button className="text-button customer-cell" onClick={() => show('customer', customer)}><span className="avatar">{initials(customer.name)}</span><strong>{customer.name}</strong></button>, customer.company || '—', customer.email || '—', related.length, money(related.reduce((sum, invoice) => sum + gap(invoice), 0)), <RecordActions kind="customer" item={customer} show={show} />] }
+      return { id: customer.id, cells: [<button className="text-button customer-cell" onClick={() => show('customer', customer)}><span className="avatar">{initials(customer.name)}</span><strong>{customer.name}</strong></button>, customer.company || '—', customer.email || '—', <span className="contact-address">{customer.address || '—'}</span>, related.length, money(related.reduce((sum, invoice) => sum + gap(invoice), 0)), <RecordActions kind="customer" item={customer} show={show} />] }
     })} /></section>}
     {tab === 'Manager portal' && <div className="portal-grid">
       {[['assets', 'Manage stock', 'Review stock levels and record purchases.', Boxes], ['invoices', 'Issue invoices', 'Create an invoice and update stock in one step.', FileText], ['collections', 'Track balance due', 'Record payments and send invoices to customers.', CreditCard]].map(([id, title, description, Icon]) => <article className="card portal-card" key={id}><span className="metric-icon sage"><Icon size={22} /></span><h2>{title}</h2><p>{description}</p><Button onClick={() => navigate(id)}>Open {id === 'collections' ? 'collections' : id}</Button></article>)}
@@ -210,9 +213,9 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
   </>
 
   if (route === 'invoices') {
-    const filtered = sorted(invoices).filter(invoice => includes(query, invoice.number, invoice.customer.name, invoice.customer.company) && (!invoiceState || invoiceState === invoice.status))
-    return <><PageHead title="Invoices" description="Create itemized invoices, choose a template and download a PDF."><Button variant="primary" onClick={() => show('invoice')}><Plus size={18} /> New invoice</Button></PageHead>
-      <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search invoices or customers" /><select aria-label="Invoice status" value={invoiceState} onChange={event => setInvoiceState(event.target.value)}><option value="">All statuses</option>{['Unsent', 'Sent', 'Partial', 'Overdue', 'Paid'].map(item => <option key={item}>{item}</option>)}</select></div>
+    const filtered = sorted([...invoices, ...(data.documents || [])]).filter(invoice => includes(query, invoice.number, invoice.customer.name, invoice.customer.company) && (!invoiceState || invoiceState === invoice.status) && (!typeFilter || typeFilter === documentType(invoice)))
+    return <><PageHead title="Invoices" description="Create invoices, estimates, quotes, bills, receipts and purchase orders."><Button variant="primary" onClick={() => show('invoice')}><Plus size={18} /> New Invoice</Button></PageHead>
+      <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search documents or contacts" /><select aria-label="Filter document type" value={typeFilter} onChange={event => setTypeFilter(event.target.value)}><option value="">All document types</option>{Object.entries(documentTypes).map(([id, type]) => <option key={id} value={id}>{type.label}</option>)}</select><select aria-label="Document status" value={invoiceState} onChange={event => setInvoiceState(event.target.value)}><option value="">All statuses</option>{['Unsent', 'Sent', 'Issued', 'Partial', 'Overdue', 'Paid'].map(item => <option key={item}>{item}</option>)}</select></div>
         <InvoiceTable invoices={filtered} show={show} />
       </section></>
   }
@@ -239,9 +242,10 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
 const sorted = items => [...items].sort((a, b) => b.date.localeCompare(a.date))
 
 function InvoiceTable({ invoices, show, collections, customers }) {
-  return <Table label={collections ? 'Receivables' : 'Invoices'} columns={['Invoice', 'Customer', collections ? 'Due date' : 'Issued', ...(collections ? [] : ['Template']), 'Total', ...(collections ? ['Balance'] : []), 'Status', '']} rows={invoices.map(invoice => ({
+  return <Table label={collections ? 'Receivables' : 'Documents'} columns={[collections ? 'Invoice or bill' : 'Document', 'Type', collections ? 'Customer' : 'Contact', collections ? 'Due date' : 'Issued', ...(collections ? [] : ['Template']), 'Total', ...(collections ? ['Balance'] : []), 'Status', '']} rows={invoices.map(invoice => ({
     id: invoice.id, cells: [
       <button className="link-button" onClick={() => show('invoiceInfo', invoice)}>{invoice.number}</button>,
+      documentStyle(invoice).label,
       <div className="stack"><strong>{invoice.customer.company || invoice.customer.name}</strong><small>{collections ? customers.find(customer => customer.id === invoice.customer.id)?.email || 'No email' : invoice.customer.name}</small></div>,
       dateLabel(collections ? invoice.dueDate : invoice.date), ...(collections ? [] : [invoice.template]), money(invoice.total), ...(collections ? [money(gap(invoice))] : []), <Badge text={invoice.status} />,
       <div className="row-actions">{collections && gap(invoice) > 0 && <button className="link-button" onClick={() => show('payment', invoice)}>Record payment</button>}<RecordActions kind="invoice" item={invoice} show={show} /></div>

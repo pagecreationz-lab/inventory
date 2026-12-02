@@ -39,6 +39,10 @@ The app uses one workspace per deployment. Give each independent customer its ow
 - **Invoice Collections** opens each invoice for email delivery and records partial or full payments with dates and methods. Email history records submission to the SMTP provider.
 - **Reports** show invoiced sales, cost of goods, gross profit, purchase spend and cash receipts. The sales detail can be filtered by date and exported to CSV.
 
+Under **Invoices → New Invoice**, choose Invoice, Estimate, Quote, Bill, Receipt, or Purchase Order. Invoices and customer bills post sales and update stock. Estimates, quotes and purchase orders can be issued as PDFs without changing stock or balances. For purchase orders, select a supplier from the contact list and enter the agreed unit cost. Receipts are issued against recorded invoice or bill payments in Invoice Collections.
+
+Add or edit a **Customer address** in Users. New documents copy the contact's address into their PDF, and the GST form pre-fills the billing address when selecting the customer.
+
 Modern, Classic and Minimal invoices accept a custom invoice number and a tax rate. Leave the number blank on a new invoice for automatic numbering. Tax is calculated on the discounted subtotal and included in the amount due. Each template can use the workspace branding or an invoice-specific logo and accent color.
 
 Use the logo-size slider in the preview to set the logo to 25–100% of its fitted size. Modern, Classic and Minimal invoices start with the workspace billing details, which can be edited under **Bill From**. The preview and PDF show Bill From before Bill To and show Balance Due if a payment has been recorded. Record payments in **Invoice Collections**.
