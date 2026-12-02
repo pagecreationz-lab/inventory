@@ -1,0 +1,192 @@
+import 'dotenv/config'
+import express from 'express'
+import nodemailer from 'nodemailer'
+import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
+import { active, change, fail, status } from './model.js'
+import { supabase, readState, mutate } from './store.js'
+import { invoicePdf } from './pdf.js'
+import { documentStyle, invoiceFilename, postsSale } from '../shared/invoice.js'
+import { brandFor, logoError, prepareLogo } from './branding.js'
+import { localAccounts, localSignIn, localSignOut, localUpdateProfile, sessionActor, workspaceRoles } from './local-auth.js'
+
+const app = express()
+const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY
+if (supabase && (!publishableKey || !process.env.ADMIN_EMAIL?.trim())) throw new Error('Set SUPABASE_PUBLISHABLE_KEY and ADMIN_EMAIL for connected workspaces.')
+const smtp = process.env.SMTP_HOST && process.env.SMTP_FROM ? nodemailer.createTransport({
+  host: process.env.SMTP_HOST,
+  port: Number(process.env.SMTP_PORT || 587),
+  secure: process.env.SMTP_SECURE === 'true',
+  requireTLS: process.env.SMTP_SECURE !== 'true',
+  disableFileAccess: true,
+  disableUrlAccess: true,
+  auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+  connectionTimeout: 12000,
+  greetingTimeout: 12000,
+  socketTimeout: 30000
+}) : null
+
+app.disable('x-powered-by')
+app.use(express.json({ limit: '512kb' }))
+app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
+app.get('/api/config', async (_req, res) => {
+  const { state } = await readState()
+  const { name, workspace, accent, logo } = brandFor(state)
+  res.json({
+    demo: !supabase, emailConfigured: Boolean(smtp && supabase), branding: { name, workspace, accent, logo },
+    ...(supabase ? { url: process.env.SUPABASE_URL, key: publishableKey } : {})
+  })
+})
+
+function getRole(state, email, accounts = []) {
+  if (email === process.env.ADMIN_EMAIL?.trim().toLowerCase()) return 'Super admin'
+  const account = accounts.find(member => member.email === email)
+  if (account?.role === 'Super admin') return 'Super admin'
+  return state.staff.find(member => member.email === email)?.role || account?.role
+}
+
+if (!supabase) {
+  app.post('/api/auth/login', async (req, res) => localSignIn(req, res, (await readState()).state, getRole))
+  app.post('/api/auth/logout', localSignOut)
+}
+
+app.use('/api', async (req, res, next) => {
+  const { state } = await readState()
+  let actor
+  if (!supabase) {
+    actor = sessionActor(req)
+    if (!actor) fail('Sign in to access the workspace.', 401)
+    req.accounts = await localAccounts()
+    const account = req.accounts.find(record => record.email === actor.email)
+    if (!account) fail('Sign in to access the workspace.', 401)
+    actor = { ...actor, name: account.name }
+  } else {
+    const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
+    if (!token) fail('Sign in to access the workspace.', 401)
+    const { data, error } = await supabase.auth.getUser(token)
+    if (error || !data.user?.email || !data.user.email_confirmed_at) fail('Sign in with a verified account.', 401)
+    const email = data.user.email.toLowerCase()
+    actor = { email, name: data.user.user_metadata?.name || email.split('@')[0] }
+  }
+  const role = getRole(state, actor.email, req.accounts)
+  if (!workspaceRoles.includes(role)) fail('This account has no workspace access.', 403)
+  req.actor = { ...actor, role }
+  next()
+})
+
+if (!supabase) app.post('/api/profile', localUpdateProfile)
+
+function authorize(req, state) {
+  if (getRole(state, req.actor.email, req.accounts) !== req.actor.role) fail('Your workspace access changed. Refresh and sign in again.', 403)
+}
+
+function invoiceById(state, id) {
+  const invoice = state.invoices.find(item => item.id === id && !item.deletedAt)
+  if (!invoice) fail('Invoice was not found.', 404)
+  return invoice
+}
+
+app.get('/api/workspace', async (req, res) => {
+  const { state } = await readState()
+  authorize(req, state)
+  const staff = req.actor.role === 'Super admin' ? [
+    ...state.staff,
+    ...(req.accounts || []).filter(account => !state.staff.some(member => member.email === account.email)).map(account => ({ id: account.email, email: account.email, role: account.role }))
+  ] : []
+  const assetById = new Map(state.assets.map(asset => [asset.id, asset]))
+  const invoiceNumberById = new Map(state.invoices.map(invoice => [invoice.id, invoice.number]))
+  const salesIds = new Set(state.invoices.filter(postsSale).map(invoice => invoice.id))
+  const documents = active(state.invoices).map(invoice => ({ ...invoice, status: status(invoice) }))
+  res.json({
+    ...state, branding: brandFor(state), staff, actor: req.actor,
+    assets: active(state.assets), categories: active(state.categories), customers: active(state.customers),
+    invoices: documents.filter(postsSale), documents: documents.filter(document => !postsSale(document)), payments: active(state.payments),
+    movements: state.movements.map(item => ({ ...item, assetName: assetById.get(item.assetId)?.name, invoiceNumber: invoiceNumberById.get(item.invoiceId) })),
+    emails: state.emails.filter(item => salesIds.has(item.invoiceId)).map(item => ({ ...item, invoiceNumber: item.invoiceNumber ?? invoiceNumberById.get(item.invoiceId) }))
+  })
+})
+
+app.post('/api/logo-preview', async (req, res) => {
+  const logo = await prepareLogo(req.body?.logo)
+  if (!logo) fail(logoError)
+  res.json({ logo })
+})
+
+app.post('/api/actions/:action', async (req, res) => {
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) fail('Invalid request.')
+  if (req.params.action === 'branding' && req.actor.role !== 'Super admin') fail('This action requires a super admin.', 403)
+  if (['branding', 'invoice'].includes(req.params.action) && req.body.logo) {
+    const logo = await prepareLogo(req.body.logo)
+    if (!logo) fail(logoError)
+    req.body.logo = logo
+  }
+  const result = await mutate(state => {
+    authorize(req, state)
+    if (req.params.action === 'staff' && req.actor.role === 'Super admin') {
+      const email = typeof req.body.email === 'string' && req.body.email.trim().toLowerCase()
+      const bootstrapAdmin = (supabase ? process.env.ADMIN_EMAIL?.trim().toLowerCase() : req.accounts.find(account => account.role === 'Super admin')?.email)
+      if (email === bootstrapAdmin) fail('The initial admin account role cannot be changed here.')
+    }
+    return change(state, req.params.action, req.body, req.actor)
+  })
+  res.json(result)
+})
+
+app.get('/api/invoices/:id/pdf', async (req, res) => {
+  const { state } = await readState()
+  authorize(req, state)
+  const invoice = invoiceById(state, req.params.id)
+  res.attachment(invoiceFilename(invoice.number)).send(await invoicePdf(invoice, brandFor(state)))
+})
+
+app.post('/api/invoices/:id/email', async (req, res) => {
+  if (!smtp || !supabase) fail('Live email requires an SMTP provider and a connected Supabase workspace.', 503)
+  const id = randomUUID()
+  const { invoice, recipient, branding } = await mutate(state => {
+    authorize(req, state)
+    const invoice = invoiceById(state, req.params.id)
+    const recipient = state.customers.find(customer => customer.id === invoice.customer.id && !customer.deletedAt)?.email
+    if (!recipient) fail('Add an email address to the customer record first.')
+    const recent = state.emails.find(email => email.invoiceId === invoice.id && email.invoiceRevision === invoice.revision && Date.now() - Date.parse(email.at) < 120000 && ['Sending', 'Sent'].includes(email.status))
+    if (recent) fail('An email for this invoice was requested recently.', 409)
+    state.emails.unshift({ id, invoiceId: invoice.id, invoiceNumber: invoice.number, invoiceRevision: invoice.revision, recipient, at: new Date().toISOString(), status: 'Sending' })
+    return { invoice, recipient, branding: brandFor(state) }
+  })
+  let message
+  try {
+    const business = branding.businessName
+    const label = documentStyle(invoice).label
+    message = await smtp.sendMail({
+      from: { name: business, address: process.env.SMTP_FROM.match(/<([^<>]+)>\s*$/)?.[1] || process.env.SMTP_FROM },
+      to: { address: recipient, name: '' }, replyTo: branding.supportEmail || undefined, subject: label + ' ' + invoice.number + ' from ' + business,
+      text: 'Hello ' + invoice.customer.name + ',\n\nYour ' + label.toLowerCase() + ' ' + invoice.number + ' is attached.' +
+        (postsSale(invoice) ? ' Payment is due on ' + invoice.dueDate + '.' : '') + '\n\n' + business,
+      attachments: [{ filename: invoiceFilename(invoice.number), content: await invoicePdf(invoice, branding) }]
+    })
+    if (!message.accepted?.length) throw new Error('SMTP rejected the recipient')
+  } catch (error) {
+    console.error('Invoice email error:', error.code || error.message)
+    await mutate(state => { state.emails.find(email => email.id === id).status = 'Failed' })
+    fail('The email provider could not send this invoice.', 502)
+  }
+  await mutate(state => {
+    const entry = state.emails.find(email => email.id === id)
+    Object.assign(entry, { status: 'Sent', messageId: message.messageId })
+    const current = state.invoices.find(item => item.id === invoice.id && !item.deletedAt)
+    if (current && current.revision === invoice.revision) current.sentAt = entry.at
+  })
+  res.json({ ok: true })
+})
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Endpoint not found.' }))
+app.use(express.static(resolve('dist')))
+app.get('/{*path}', (_req, res) => res.sendFile(resolve('dist/index.html')))
+app.use((error, _req, res, _next) => {
+  const code = error.status || 500
+  if (!error.status) console.error(error)
+  res.status(code).json({ error: error.status ? error.message : 'The workspace service could not complete the request.' })
+})
+
+const host = process.env.HOST || '127.0.0.1'
+if (!supabase && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Local credential mode requires a loopback HOST. Connect Supabase for a hosted workspace.')
+app.listen(Number(process.env.PORT || 4000), host, () => console.log('Revampfy API listening on port ' + (process.env.PORT || 4000)))
