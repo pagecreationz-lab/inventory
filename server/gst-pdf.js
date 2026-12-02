@@ -19,9 +19,10 @@ export function drawGstInvoice(doc, invoice, brand) {
     doc.rect(0, 0, doc.page.width, 7).fill(accent)
     const logoHeight = continued ? 0 : drawLogo(doc, brand.logo, left, 33, invoice.logoScale)
     let supplierEnd = 33 + logoHeight
-    if (!logoHeight) {
+    const headerName = brand.headerName || (!invoice.brandingMode && !logoHeight ? gst.supplierName : '')
+    if (headerName) {
       doc.fillColor(accent).font('Helvetica-Bold').fontSize(continued ? 12 : 16)
-        .text(gst.supplierName, left, 35, { width: width * 0.58 })
+        .text(headerName, left, 35, { width: width * 0.58 })
       supplierEnd = doc.y
     }
     doc.fillColor(accent).font('Helvetica-Bold').fontSize(continued ? 13 : 20)

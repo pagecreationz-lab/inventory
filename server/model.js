@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { invoiceStyles, minimumLogoScale } from '../shared/branding.js'
+import { invoiceBrandModes, invoiceBrandNameMax, invoiceStyles, minimumLogoScale } from '../shared/branding.js'
 import { gstAmounts, gstModes, gstSections, gstTemplate, roundMoney } from '../shared/gst.js'
 import { documentStyle, documentType, documentTypes, invoiceTax, postsSale, receiptLine } from '../shared/invoice.js'
 import { staffRole } from '../shared/staff.js'
@@ -203,6 +203,18 @@ function receiptDetails(source, payment) {
   }
 }
 
+function documentBrandingMode(requested, fallback) {
+  if (requested === undefined) return fallback
+  if (typeof requested !== 'string' || !Object.hasOwn(invoiceBrandModes, requested)) fail('Choose Logo or Brand name for the document header.')
+  return requested
+}
+
+function documentHeaderName(requested, fallback) {
+  if (requested === undefined) return fallback
+  if (typeof requested === 'string' && !requested.trim()) return undefined
+  return brandName(requested, 'Brand name', invoiceBrandNameMax)
+}
+
 function saveReceipt(state, body, previous) {
   const payment = entity(state.payments, body.paymentId ?? previous?.receipt.paymentId, 'Payment')
   if (previous && previous.receipt.paymentId !== payment.id) fail('Create another receipt for a different payment.')
@@ -210,12 +222,14 @@ function saveReceipt(state, body, previous) {
   const source = entity(state.invoices, payment.invoiceId, 'Invoice')
   const { template = 'Modern' } = body
   if (!templates.includes(template) || template === gstTemplate) fail('Select a standard PDF template for the receipt.')
+  const brandingMode = documentBrandingMode(body.brandingMode, previous ? previous.brandingMode : source.brandingMode)
+  const headerName = documentHeaderName(body.headerName, previous ? previous.headerName : source.headerName)
   const logoScale = number(body.logoScale ?? previous?.logoScale ?? source.logoScale ?? 100, 'logo size', { min: minimumLogoScale, max: 100, integer: true })
   const receiptNumber = selectInvoiceNumber(state, previous, body.number, 'receipt')
   const receipt = {
     logo: source.logo, logoScale: source.logoScale, accent: source.accent,
     ...previous, ...receiptDetails(source, payment), id: previous?.id || randomUUID(), type: 'receipt',
-    number: receiptNumber, template, logoScale, revision: randomUUID(), sentAt: undefined, notes: String(body.notes ?? '').trim().slice(0, 1000),
+    number: receiptNumber, template, logoScale, brandingMode, headerName, revision: randomUUID(), sentAt: undefined, notes: String(body.notes ?? '').trim().slice(0, 1000),
     ...(previous && receiptNumber !== previous.number ? { previousNumbers: [...new Set([...(previous.previousNumbers || []), previous.number])] } : {})
   }
   if (previous) state.invoices[state.invoices.indexOf(previous)] = receipt
@@ -348,6 +362,8 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       if (body.template === gstTemplate && !isSale) fail('Choose a standard PDF template for this document.')
       const gst = body.template === gstTemplate ? invoiceGstDetails(body.gst) : null
       const logo = body.logo === undefined ? previous?.logo ?? null : body.logo
+      const brandingMode = documentBrandingMode(body.brandingMode, previous?.brandingMode)
+      const headerName = documentHeaderName(body.headerName, previous?.headerName)
       const logoScale = number(body.logoScale ?? previous?.logoScale ?? 100, 'logo size', { min: minimumLogoScale, max: 100, integer: true })
       const accent = body.accent === undefined ? previous?.accent ?? null : body.accent
       if (logo !== null && logo !== previous?.logo && !validLogo(logo)) fail(logoError)
@@ -386,7 +402,8 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
         id: previous?.id || randomUUID(), type, number: numberForInvoice, customer: { id, name, email, company, ...(address !== undefined ? { address } : {}) }, date, dueDate,
         template: body.template, lines: totals?.items || lines, total, paid, revision: randomUUID(),
         ...(previousNumbers.length ? { previousNumbers } : {}),
-        ...(logo !== null ? { logo } : {}), ...(logoScale !== 100 ? { logoScale } : {}),
+        ...(logo !== null ? { logo } : {}), ...(logoScale !== 100 ? { logoScale } : {}), ...(brandingMode ? { brandingMode } : {}),
+        ...(headerName ? { headerName } : {}),
         ...(accent ? { accent: accent.toLowerCase() } : {}), ...(billFrom ? { billFrom } : {}),
         ...(taxRate ? { tax: { rate: tax.rate, subtotal: tax.subtotal, amount: tax.amount } } : {}),
         ...(totals ? { gst: { ...gst, taxable: totals.taxable, tax: totals.tax, taxes: totals.taxes, breakdown: totals.breakdown, roundOff: totals.roundOff } } : {}),

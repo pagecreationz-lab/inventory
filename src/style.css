@@ -304,7 +304,7 @@ footer i { width: 6px; height: 6px; display: inline-block; background: #5064d2; 
 .preview-head, .preview-parties { display: flex; justify-content: space-between; gap: 10px; }
 .preview-head { color: var(--template-accent); }
 .preview-head strong { display: block; font-size: clamp(14px, 1.6vw, 22px); line-height: 1.1; }
-.preview-company { display: flex; flex: 0 1 58%; flex-direction: column; align-items: flex-start; min-width: 0; gap: 7px; }
+.preview-company { display: flex; flex: 0 1 58%; flex-direction: column; align-items: flex-start; min-width: 0; gap: 7px; overflow-wrap: anywhere; }
 .preview-head > div:last-child { max-width: 48%; }
 .preview-head small { display: block; font-size: 10px; white-space: pre-line; margin-top: 4px; }
 .preview-company small { color: #28314b; }
@@ -333,6 +333,12 @@ footer i { width: 6px; height: 6px; display: inline-block; background: #5064d2; 
 .invoice-appearance legend, .invoice-billing legend { color: var(--ink); font-size: 13px; font-weight: 700; padding: 0 5px; }
 .invoice-appearance .form-grid { grid-template-columns: minmax(0, 1.7fr) minmax(104px, 1fr); }
 .invoice-appearance input[type="color"] { cursor: pointer; }
+.invoice-brand-choice { border: 0; margin: 0; padding: 0; min-width: 0; }
+.invoice-brand-choice legend { padding: 0; margin-bottom: 5px; font-size: 13px; font-weight: 700; }
+.invoice-brand-choice > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.invoice-brand-choice label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; cursor: pointer; }
+.invoice-brand-choice label:has(input:checked) { color: var(--accent-strong); background: #f1f3fe; }
+.invoice-brand-choice input[type="radio"] { width: auto; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent-strong); }
 .invoice-logo-picker { position: relative; display: flex; align-items: center; gap: 7px; min-height: 40px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--accent-strong); background: #fff; }
 .invoice-logo-picker:hover { background: #f1f3fe; }
 .invoice-logo-picker:focus-within { outline: 2px solid var(--accent-strong); outline-offset: 2px; }

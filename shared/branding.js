@@ -10,6 +10,8 @@ export const defaultBrand = {
 
 export const logoMaxBytes = 300 * 1024
 export const minimumLogoScale = 25
+export const invoiceBrandModes = { logo: 'Logo', name: 'Brand name' }
+export const invoiceBrandNameMax = 80
 
 export function fitLogo(width, height, percent = 100) {
   const scale = Math.min(250 / width, 70 / height, 1) * percent / 100
@@ -48,7 +50,13 @@ export function templateAccent(brand) {
 }
 
 export function invoiceBrand(brand, invoice) {
-  return { ...brand, accent: invoice.accent || brand.accent, logo: invoice.logo ?? brand.logo }
+  const showName = invoice.brandingMode === 'name'
+  return {
+    ...brand,
+    accent: invoice.accent || brand.accent,
+    logo: showName ? '' : invoice.logo ?? brand.logo,
+    headerName: showName ? invoice.headerName?.trim() || brand.name : ''
+  }
 }
 
 export function invoiceBillFrom(brand, invoice) {

@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { ArrowDownToLine, ChevronRight, CreditCard, FileText, Mail, Package, Plus, Search, Trash2, Upload, X } from 'lucide-react'
 import { Badge, ProductIcon, Table, dateLabel, gap, money, net, rounded, stockStatus } from './pages'
-import { defaultBrand, fitLogo, invoiceBillFrom, invoiceBrand, invoiceStyles, logoMaxBytes, minimumLogoScale, readableAccent, templateAccent, visibleBrandName } from '../shared/branding'
+import { defaultBrand, fitLogo, invoiceBillFrom, invoiceBrand, invoiceBrandModes, invoiceBrandNameMax, invoiceStyles, logoMaxBytes, minimumLogoScale, readableAccent, templateAccent, visibleBrandName } from '../shared/branding'
 import { gstAmounts, gstDisplaySections, gstQuantities, gstSections, gstTemplate, inrInWords } from '../shared/gst'
 import { documentStyle, documentType, documentTypes, invoiceBalanceDue, invoiceFilename, invoiceTax, postsSale, receiptLine } from '../shared/invoice'
 import { importFormats, importMaxBytes, importMaxRows } from '../shared/imports'
@@ -292,6 +292,19 @@ function Purchase({ assets, item, close, show, perform }) {
 
 let nextLine = 0
 const newLine = () => ({ key: ++nextLine, assetId: '', quantity: 1, discount: 0, hsn: '', partNumber: '', shipped: '', unit: 'PCS', gstRate: '', description: '' })
+
+function HeaderBrandingChoice({ value = 'logo', onChange, name, defaultName, onNameChange }) {
+  const group = useId()
+  return <><fieldset className="invoice-brand-choice">
+    <legend>Header branding</legend>
+    <div>{Object.entries(invoiceBrandModes).map(([mode, label]) => <label key={mode}>
+      <input type="radio" name={group} value={mode} checked={value === mode} onChange={() => onChange(mode)} />{label}
+    </label>)}</div>
+  </fieldset>
+  {value === 'name' && <Field label="Brand name" value={name ?? ''} placeholder={defaultName} maxLength={invoiceBrandNameMax} onChange={event => onNameChange(event.target.value)} />}
+  </>
+}
+
 function DocumentForm({ invoice, data, close, show, perform, prepareLogo }) {
   const [type, setType] = useState(() => documentType(invoice))
   const selector = <Field label="Document type"><select value={type} disabled={Boolean(invoice)} onChange={event => setType(event.target.value)}>
@@ -311,7 +324,8 @@ function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, 
     customerId: invoice?.customer.id || '', template: invoice?.template || 'Modern',
     date: invoice?.date || today(), dueDate: invoice?.dueDate || due(), notes: invoice?.notes || '',
     number: invoice?.number || '', taxRate: invoice?.tax?.rate ?? '', logo: invoice?.logo ?? null,
-    logoScale: invoice?.logoScale ?? 100, accent: invoice?.accent || null
+    logoScale: invoice?.logoScale ?? 100, accent: invoice?.accent || null,
+    brandingMode: invoice ? invoice.brandingMode : 'logo', headerName: invoice?.headerName ?? ''
   }))
   const updateDraft = (key, value) => setDraft(current => ({ ...current, [key]: value }))
   const { readLogo, reading, warning, clearWarning } = useLogoUpload(logo => updateDraft('logo', logo), prepareLogo)
@@ -346,6 +360,7 @@ function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, 
   const tax = isGst ? null : invoiceTax(previewLines, Number(draft.taxRate) || 0)
   const total = (gstTax || tax).total
   const previewBrand = invoiceBrand(brand, draft)
+  const usingLogo = draft.brandingMode !== 'name'
   const invoiceNumber = (isGst ? invoice?.number : draft.number.trim() || invoice?.number) || 'Draft'
   const prerequisites = !invoice && (!customers.length || !available.length)
   const customer = invoice?.customer.id === draft.customerId ? invoice.customer : customerOptions.find(customer => customer.id === draft.customerId)
@@ -379,17 +394,18 @@ function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, 
       <div className="form-grid"><Field label={label + ' date'} type="date" max={today()} value={draft.date} onChange={handle('date')} required /><Field label={dueLabel} type="date" min={draft.date} value={draft.dueDate} onChange={handle('dueDate')} required /></div>
       <fieldset className="invoice-appearance">
         <legend>Invoice appearance</legend>
-        <div className="form-grid">
-          <LogoPicker label="Invoice logo" logo={draft.logo} reading={reading} readLogo={readLogo} />
+        <HeaderBrandingChoice value={draft.brandingMode} onChange={mode => { updateDraft('brandingMode', mode); clearWarning() }}
+          name={draft.headerName} defaultName={brand.name} onNameChange={name => updateDraft('headerName', name)} />
+        <div className={usingLogo ? 'form-grid' : undefined}>
+          {usingLogo && <LogoPicker label="Invoice logo" logo={draft.logo} reading={reading} readLogo={readLogo} />}
           <Field label="Invoice color" type="color" value={previewBrand.accent} onChange={handle('accent')} />
         </div>
-        {warning && <p className="error" role="alert">{warning}</p>}
-        <div className="invoice-brand-actions">
-          <small>{draft.logo ? 'Custom logo selected' : 'PNG or JPG up to 300 KB'}</small>
-          {previewBrand.logo && <Action disabled={reading} onClick={() => { updateDraft('logo', ''); clearWarning() }}>Hide logo</Action>}
-          {draft.logo !== null && <Action disabled={reading} onClick={() => { updateDraft('logo', null); clearWarning() }}>Use workspace logo</Action>}
+        {usingLogo && warning && <p className="error" role="alert">{warning}</p>}
+        {(usingLogo || draft.accent) && <div className="invoice-brand-actions">
+          {usingLogo && <small>{draft.logo ? 'Custom logo selected' : 'PNG or JPG up to 300 KB'}</small>}
+          {usingLogo && draft.logo !== null && brand.logo && <Action disabled={reading} onClick={() => { updateDraft('logo', null); clearWarning() }}>Use workspace logo</Action>}
           {draft.accent && <Action onClick={() => updateDraft('accent', null)}>Use workspace color</Action>}
-        </div>
+        </div>}
       </fieldset>
       {isGst && <GstFields gst={gst} setGst={setGst} />}
       {!isGst && <fieldset className="invoice-billing">
@@ -423,7 +439,8 @@ function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, 
 function ReceiptForm({ invoice, data, selector, close, perform }) {
   const [paymentId, setPaymentId] = useState(invoice?.receipt.paymentId || '')
   const [draft, setDraft] = useState(() => ({
-    number: invoice?.number || '', template: invoice?.template || 'Modern', notes: invoice?.notes || '', logoScale: invoice?.logoScale
+    number: invoice?.number || '', template: invoice?.template || 'Modern', notes: invoice?.notes || '',
+    logoScale: invoice?.logoScale, brandingMode: invoice?.brandingMode, headerName: invoice?.headerName
   }))
   const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
   const issued = new Set((data.documents || []).filter(record => record.id !== invoice?.id).map(record => record.receipt?.paymentId))
@@ -431,12 +448,15 @@ function ReceiptForm({ invoice, data, selector, close, perform }) {
   const payments = data.payments.filter(payment => !issued.has(payment.id) && invoiceMap.has(payment.invoiceId))
   const payment = payments.find(payment => payment.id === paymentId)
   const source = invoiceMap.get(payment?.invoiceId)
-  const branding = invoiceBrand(data.branding, invoice || source || {})
+  const document = invoice || source || {}
+  const brandingMode = draft.brandingMode ?? document.brandingMode
+  const headerName = draft.headerName ?? document.headerName
+  const branding = invoiceBrand(data.branding, { ...document, brandingMode, headerName })
   const logoScale = draft.logoScale ?? source?.logoScale ?? 100
   return <Shell title={invoice ? 'Edit receipt · ' + invoice.number : 'New receipt'} close={close} composer>
     <div className="invoice-composer">
       <Form close={close} label={invoice ? 'Save receipt' : 'Create receipt'} disabled={!payment} submit={() => perform('invoice', {
-        ...draft, type: 'receipt', paymentId, logoScale, ...(invoice ? { id: invoice.id, revision: invoice.revision ?? null } : {})
+        ...draft, type: 'receipt', paymentId, logoScale, brandingMode, headerName, ...(invoice ? { id: invoice.id, revision: invoice.revision ?? null } : {})
       }, invoice ? 'Receipt updated.' : 'Receipt created.')}>
         {selector}
         <Field label="Recorded payment"><select value={paymentId} disabled={Boolean(invoice)} required onChange={event => setPaymentId(event.target.value)}>
@@ -450,6 +470,8 @@ function ReceiptForm({ invoice, data, selector, close, perform }) {
             {Object.keys(invoiceStyles).filter(template => template !== gstTemplate).map(template => <option key={template}>{template}</option>)}
           </select></Field>
         </div>
+        <HeaderBrandingChoice value={brandingMode} onChange={mode => set('brandingMode', mode)}
+          name={headerName} defaultName={data.branding.name} onNameChange={name => set('headerName', name)} />
         <Field label="Receipt notes"><textarea rows="2" maxLength={1000} value={draft.notes} onChange={event => set('notes', event.target.value)} /></Field>
       </Form>
       <InvoicePreview type="receipt" brand={branding} draft={{ ...draft, logoScale, date: payment?.date }}
@@ -527,6 +549,7 @@ function GstPreview({ previewRef, type, brand, draft, customer, gst, tax, invoic
   const meta = { ...references, entries: [['Invoice No.', invoice?.number || 'Draft'], ['Dated', draft.date], ['Due date', draft.dueDate], ['Reverse charge', gst.reverseCharge ? 'Yes' : 'No'], ...references.entries] }
   const parties = [{ ...supplier, title: 'Bill From (Supplier)' }, { ...buyer, title: 'Bill To (Buyer)' }, meta, shipping.entries.length ? shipping : { ...shipping, entries: [['Delivery address', 'Same as billing']] }]
   const balance = invoiceBalanceDue(tax.total, paid)
+  const headerName = brand.headerName || (!draft.brandingMode ? gst.supplierName : '')
   const amounts = [
     ['Taxable value', tax.taxable], ...tax.taxes.map(item => [item.label, item.amount]),
     ['Round off', tax.roundOff], ['Total', tax.total], ...(balance === null ? [] : [['Balance Due', balance]])
@@ -535,7 +558,9 @@ function GstPreview({ previewRef, type, brand, draft, customer, gst, tax, invoic
     <div className="preview-label"><span><FileText size={16} /> Template preview</span><strong>{gstTemplate}</strong></div>
     {brand.logo && <LogoSizeControl value={draft.logoScale} onChange={onLogoScale} />}
     <article className="preview-paper preview-banner preview-solid gst-preview" style={{ '--template-accent': templateAccent(brand) }}>
-      <div className="preview-head"><div className="preview-company">{brand.logo && <InvoiceLogo logo={brand.logo} percent={draft.logoScale} />}</div><div><strong>{type === 'bill' ? 'TAX BILL' : 'TAX INVOICE'}</strong><small>{invoice?.number || 'Draft'}</small></div></div>
+      <div className="preview-head"><div className="preview-company">{brand.logo
+        ? <InvoiceLogo logo={brand.logo} percent={draft.logoScale} />
+        : headerName && <strong>{headerName}</strong>}</div><div><strong>{type === 'bill' ? 'TAX BILL' : 'TAX INVOICE'}</strong><small>{invoice?.number || 'Draft'}</small></div></div>
       <div className="gst-preview-parties">{parties.map(({ title, entries }) => <GstPreviewInfo key={title} title={title} entries={entries} />)}</div>
       <div className="gst-table-scroll" tabIndex="0" aria-label="GST invoice items">
         <table aria-label="Preview GST line items"><thead><tr>{['#', 'Description', 'HSN / SAC', 'Quantity', 'Unit rate', 'Disc.', 'GST', 'Taxable amt'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -576,7 +601,7 @@ function InvoicePreview({ previewRef, type, brand, draft, customer, billFrom, li
     {brand.logo && <LogoSizeControl value={draft.logoScale} onChange={onLogoScale} />}
     <article className={'preview-paper ' + classes} style={{ '--template-accent': templateAccent(brand) }}>
       <div className="preview-head">
-        <div className="preview-company">{brand.logo && <InvoiceLogo logo={brand.logo} percent={draft.logoScale} />}</div>
+        <div className="preview-company">{brand.logo ? <InvoiceLogo logo={brand.logo} percent={draft.logoScale} /> : brand.headerName && <strong>{brand.headerName}</strong>}</div>
         <div><strong>{document.label.toUpperCase()}</strong><small>{number}</small></div>
       </div>
       <div className="preview-parties">

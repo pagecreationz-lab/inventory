@@ -30,7 +30,12 @@ export function invoicePdf(invoice, workspaceBrand) {
     const right = { width: 150, align: 'right' }
     if (style.banner) doc.rect(0, 0, 595, 12).fill(accent)
     const logoHeight = drawLogo(doc, brand.logo, 48, 50, invoice.logoScale)
-    const partyY = Math.max(119, 50 + logoHeight + 20)
+    let brandEnd = 50 + logoHeight
+    if (brand.headerName) {
+      doc.fillColor(accent).font(bold).fontSize(20).text(brand.headerName, 48, 54, { width: 285 })
+      brandEnd = doc.y
+    }
+    const partyY = Math.max(119, brandEnd + 20)
     doc.fillColor(accent).font(bold)
     const title = document.label.toUpperCase()
     doc.fontSize(type === 'purchase-order' ? 17 : 22).text(title, 371, 54, { ...right, width: 176 })
