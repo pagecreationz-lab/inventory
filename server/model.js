@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { invoiceStyles, minimumLogoScale } from '../shared/branding.js'
 import { gstAmounts, gstModes, gstSections, gstTemplate, roundMoney } from '../shared/gst.js'
 import { documentStyle, documentType, documentTypes, invoiceTax, postsSale, receiptLine } from '../shared/invoice.js'
+import { staffRole } from '../shared/staff.js'
 import { logoError, validLogo } from './branding.js'
 
 export const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' })
@@ -239,6 +240,14 @@ function billFromDetails(value) {
   return { name: name.trim(), address: address.trim(), email: emailAddress(email, false) }
 }
 
+export function staffFields(body, actor) {
+  if (actor.role !== 'Super admin') fail('This action requires a super admin.', 403)
+  const email = emailAddress(body.email)
+  if (!['Manager', 'Super admin', 'Disabled'].includes(body.role)) fail('Select a role.')
+  if (email === actor.email) fail('Your own role cannot be changed here.')
+  return { email, role: body.role }
+}
+
 export function change(state, action, body, actor, { allowInvoiceUnitPrice = false } = {}) {
   const { assets, categories, customers, invoices, movements, payments, staff } = state
   switch (action) {
@@ -427,12 +436,10 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       return removed
     }
     case 'staff': {
-      if (actor.role !== 'Super admin') fail('This action requires a super admin.', 403)
-      const email = emailAddress(body.email)
-      if (!['Manager', 'Super admin', 'Disabled'].includes(body.role)) fail('Select a role.')
-      if (email === actor.email) fail('Your own role cannot be changed here.')
-      const existing = staff.find(member => member.email === email)
-      return save(staff, existing?.id, { email, role: body.role }, 'Staff member')
+      const fields = staffFields(body, actor)
+      const existing = staff.find(member => member.email === fields.email)
+      if (fields.role === 'Disabled') fields.previousRole = staffRole(existing || { role: body.previousRole || 'Manager' })
+      return save(staff, existing?.id, fields, 'Staff member')
     }
     default:
       fail('Unknown action.', 404)

@@ -20,7 +20,7 @@ Without Supabase credentials, Revampfy runs on loopback. A new workspace starts 
 
 1. Create a Supabase project and run [supabase/migrations/001_inventory.sql](supabase/migrations/001_inventory.sql) in its SQL Editor.
 2. Copy `.env.example` to `.env`. Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` and `ADMIN_EMAIL`. Keep the secret key on the Node server.
-3. In Supabase Authentication, create and confirm the initial admin account using the address in `ADMIN_EMAIL`. Disable open signups for a staff-only workspace. Create additional verified staff accounts there, then assign their roles under **Users → Super admin**. Both roles use the same sign-in page. The API derives access from the account's current role. Managers can carry out stock and finance operations. Super admins can also assign roles and manage branding.
+3. In Supabase Authentication, create and confirm the initial admin account using the address in `ADMIN_EMAIL`. Disable open signups for a staff-only workspace. To create a manager, sign in as a super admin and go to **Users → Manager portal → Add role**, then enter an email address and an initial password. Leave the password blank to assign the manager role to an existing confirmed account. To grant an existing confirmed account super admin access, use **Users → Super admin → Add role**. Both roles use the same sign-in page. Managers can carry out stock and finance operations. Super admins can also manage staff access and branding.
 4. For invoice delivery, set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and a provider-verified `SMTP_FROM`. Set `SMTP_SECURE=true` for implicit TLS, usually on port 465. The default uses STARTTLS, usually on port 587. Set `BUSINESS_NAME` for the PDF and email sender label.
 5. Restart the server and sign in. Connected mode starts with four categories and an empty inventory. Local demo records remain in the local data file.
 
@@ -52,7 +52,7 @@ For a production build, run `npm run build`, set `NODE_ENV=production` and run `
    npx vercel deploy --prod
    ```
 
-5. Open `/login` on the returned URL and sign in with the Supabase user. For a manager, create a second confirmed Supabase user and assign **Manager** under **Users → Super admin** in Revampfy.
+5. Open `/login` on the returned URL and sign in as the initial admin. Create manager logins under **Users → Manager portal → Add role** in Revampfy.
 
 The checked-in Vercel configuration builds Vite into `dist` and sends `/api/*` to the Express function. Use the project folder as the root directory and Vite as the framework preset. The hosted workspace uses Supabase data and accounts. A new Supabase workspace starts empty, with starter categories. Local records and users require a separate migration.
 
@@ -80,6 +80,8 @@ Modern, Classic and Minimal invoices accept a custom invoice number and a tax ra
 Use the logo-size slider in the preview to set the logo to 25–100% of its fitted size. Modern, Classic and Minimal invoices start with the workspace billing details, which can be edited under **Bill From**. The preview and PDF show Bill From before Bill To and show Balance Due if a payment has been recorded. Record payments in **Invoice Collections**.
 
 The Supabase migration creates one versioned workspace row. The Node API checks the staff role and applies version-checked writes so simultaneous invoices and purchases cannot silently overwrite one another.
+
+To replace a manager’s password, select **Users → Manager portal → Edit role → Reset password** for that manager. Enter and confirm the new password. The manager signs in with the same email and the new password.
 
 Admins and managers can edit or delete assets, categories, customer contacts, invoices, and payments. A category with active assets requires a replacement category. Invoice changes adjust stock, and deleting an invoice returns its items to stock. Delete any linked payments first. Each save immediately persists to Supabase when connected, or to the local workspace file in local mode. Open workspaces refresh when focused and while visible.
 

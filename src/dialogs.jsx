@@ -5,6 +5,7 @@ import { defaultBrand, fitLogo, invoiceBillFrom, invoiceBrand, invoiceStyles, lo
 import { gstAmounts, gstDisplaySections, gstQuantities, gstSections, gstTemplate, inrInWords } from '../shared/gst'
 import { documentStyle, documentType, documentTypes, invoiceBalanceDue, invoiceFilename, invoiceTax, postsSale, receiptLine } from '../shared/invoice'
 import { importFormats, importMaxBytes, importMaxRows } from '../shared/imports'
+import { staffRole } from '../shared/staff'
 
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' })
 const due = () => {
@@ -81,7 +82,7 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
       <Field label="Customer address"><textarea name="address" defaultValue={item?.address} rows="3" maxLength={300} autoComplete="street-address" /></Field>
     </Form>
   </Shell>
-  if (type === 'staff') return <Shell title="Assign workspace role" close={close}><Form close={close} label="Save role" submit={values => save('staff', values, 'Workspace role saved.')}><Field label="Account email" name="email" type="email" defaultValue={item?.email} readOnly={Boolean(item)} required autoFocus /><Field label="Role"><select name="role" defaultValue={item?.role || 'Manager'}><option>Manager</option><option>Super admin</option><option>Disabled</option></select></Field></Form></Shell>
+  if (type === 'staff') return <StaffForm member={item.id ? item : null} role={staffRole(item)} close={close} save={save} />
   if (type === 'invoice') return <DocumentForm invoice={item} data={data} close={close} show={show} perform={perform} prepareLogo={prepareLogo} />
   if (type === 'branding') return <BrandingForm brand={data.branding} close={close} perform={perform} prepareLogo={prepareLogo} />
   if (type === 'payment' || type === 'payment-edit') {
@@ -101,6 +102,32 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
     </Shell>
   }
   return <Shell title="Help & support" close={close}><div className="modal-content"><div className="help-section"><h3>Set up stock</h3><p>Create categories and assets, then record purchases as inventory comes in.</p><h3>Invoice a sale</h3><p>Add a customer, choose a template and select products. Creating the invoice deducts the quantities from stock.</p><h3>Collect and report</h3><p>Open an invoice to download or email it, record incoming payments in Invoice Collections, and export sales records from Reports.</p>{data.branding.supportEmail && <p className="support-contact"><a className="link-button" href={'mailto:' + data.branding.supportEmail}>{data.branding.supportEmail}</a></p>}</div><div className="modal-actions"><Action onClick={close}>Close</Action></div></div></Shell>
+}
+
+function StaffForm({ member, role, close, save }) {
+  const [resetting, setResetting] = useState(false)
+  async function submit({ email, password, confirmation, status }) {
+    if (password !== confirmation) throw new Error('The passwords do not match.')
+    if (resetting) return save('staff-password', { email, password }, 'Manager password reset.')
+    await save('staff', { email, scopeRole: role, role: status === 'Disabled' ? status : role, ...(password ? { password } : {}) }, password ? 'Manager account created.' : 'Workspace role saved.')
+  }
+  const title = resetting ? 'Reset manager password' : member ? 'Edit workspace role' : 'Add role'
+  return <Shell title={title} close={close}>
+    <Form key={title} close={resetting ? () => setResetting(false) : close} label={resetting ? 'Reset password' : 'Save role'} submit={submit}>
+      <Field label="Account email" name="email" type="email" autoComplete="off" defaultValue={member?.email} readOnly={Boolean(member)} required autoFocus={!resetting} />
+      {!resetting && <Field label="Role" value={role} readOnly />}
+      {!resetting && member && <Field label="Status"><select name="status" defaultValue={member.role === 'Disabled' ? 'Disabled' : 'Active'}><option>Active</option><option>Disabled</option></select></Field>}
+      {!resetting && member?.role === 'Manager' && <div><Action onClick={() => setResetting(true)}>Reset password</Action></div>}
+      {!member && role === 'Manager' && (
+        <p>Set a password for a new manager, or leave it blank to assign the role to an existing account.</p>
+      )}
+      {!member && role === 'Super admin' && <p>Enter the email of an existing verified account.</p>}
+      {(resetting || (!member && role === 'Manager')) && <>
+        <Field label={resetting ? 'New password' : 'Initial password'} name="password" type="password" autoComplete="new-password" minLength={8} maxLength={72} required={resetting} autoFocus={resetting} />
+        <Field label="Confirm password" name="confirmation" type="password" autoComplete="new-password" maxLength={72} required={resetting} />
+      </>}
+    </Form>
+  </Shell>
 }
 
 function ImportForm({ kind, close, perform }) {

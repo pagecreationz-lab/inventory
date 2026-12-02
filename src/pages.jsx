@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { ArrowDownToLine, Box, Boxes, CircleAlert, ClipboardList, CreditCard, FileText, Laptop, Layers3, Monitor, MoreHorizontal, Package, Pencil, Plus, Search, Tag, Trash2, TrendingUp, Upload, Wallet } from 'lucide-react'
 import { documentStyle, documentType, documentTypes } from '../shared/invoice'
+import { staffRole } from '../shared/staff'
 
 export const money = (value, options = {}) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0, ...options }).format(value)
 export const compact = value => money(value, { notation: 'compact', maximumFractionDigits: 1 })
@@ -176,7 +177,27 @@ function ImportButton({ kind, show }) {
   return <Button onClick={() => show('import', { kind })}><Upload size={17} /> Import CSV</Button>
 }
 
-export function WorkspacePage({ route, data, filter, navigate, show }) {
+function StaffList({ role, staff, actor, show }) {
+  const title = role === 'Manager' ? 'Managers' : 'Super admins'
+  const visible = staff.filter(member => member.email !== actor.email && staffRole(member) === role)
+  const members = actor.role === role ? [{ ...actor, id: actor.email }, ...visible] : visible
+  const rows = members.map(member => {
+    const own = member.email === actor.email
+    return {
+      id: member.id,
+      cells: [
+        member.email + (own ? ' (you)' : ''),
+        <Badge text={staffRole(member)} />,
+        member.role === 'Disabled' ? 'Disabled' : 'Active',
+        actor.role === 'Super admin' && !own && !member.protected
+          ? <button type="button" className="link-button" onClick={() => show('staff', member)}>Edit role</button> : ''
+      ]
+    }
+  })
+  return <section className="card"><CardTop title={title} /><Table label={title} columns={['Email', 'Role', 'Status', '']} empty={role === 'Manager' ? 'No managers found.' : 'No super admins found.'} rows={rows} /></section>
+}
+
+export function WorkspacePage({ route, data, filter, show }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [stock, setStock] = useState(filter)
@@ -202,19 +223,19 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
       return <article className="card category-card" key={item.id}><div><ProductIcon category={item.id} /><RecordActions kind="category" item={item} show={show} /></div><h2>{item.name}</h2><p>{item.description || 'No description'}</p><div className="category-totals"><span><strong>{products.length}</strong> products</span><span><strong>{products.reduce((sum, asset) => sum + asset.stock, 0)}</strong> units</span></div></article>
     })}</div>}</>
 
-  if (route === 'users') return <><PageHead title="Users" description="Manage customer contacts and workspace access.">
+  if (route === 'users') {
+    const selectedRole = tab === 'Manager portal' ? 'Manager' : tab === 'Super admin' && admin ? 'Super admin' : null
+    return <><PageHead title="Users" description="Manage customer contacts and workspace access.">
     {tab === 'Customers' && <><ImportButton kind="customer" show={show} /><Button variant="primary" onClick={() => show('customer')}><Plus size={18} /> Add customer</Button></>}
-    {tab === 'Super admin' && <Button variant="primary" onClick={() => show('staff')}><Plus size={18} /> Assign role</Button>}
+    {selectedRole && admin && <Button variant="primary" onClick={() => show('staff', { role: selectedRole })}><Plus size={18} /> Add role</Button>}
   </PageHead><Tabs options={['Customers', 'Manager portal', ...(admin ? ['Super admin'] : [])]} active={tab} onChange={setTab} />
     {tab === 'Customers' && <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search customers" /></div><Table columns={['Customer', 'Company', 'Email', 'Address', 'Invoices', 'Outstanding', '']} rows={customers.filter(customer => includes(query, customer.name, customer.company, customer.email, customer.address)).map(customer => {
       const related = invoices.filter(invoice => invoice.customer.id === customer.id)
       return { id: customer.id, cells: [<button className="text-button customer-cell" onClick={() => show('customer', customer)}><span className="avatar">{initials(customer.name)}</span><strong>{customer.name}</strong></button>, customer.company || '—', customer.email || '—', <span className="contact-address">{customer.address || '—'}</span>, related.length, money(related.reduce((sum, invoice) => sum + gap(invoice), 0)), <RecordActions kind="customer" item={customer} show={show} />] }
     })} /></section>}
-    {tab === 'Manager portal' && <div className="portal-grid">
-      {[['assets', 'Manage stock', 'Review stock levels and record purchases.', Boxes], ['invoices', 'Issue invoices', 'Create an invoice and update stock in one step.', FileText], ['collections', 'Track balance due', 'Record payments and send invoices to customers.', CreditCard]].map(([id, title, description, Icon]) => <article className="card portal-card" key={id}><span className="metric-icon sage"><Icon size={22} /></span><h2>{title}</h2><p>{description}</p><Button onClick={() => navigate(id)}>Open {id === 'collections' ? 'collections' : id}</Button></article>)}
-    </div>}
-    {tab === 'Super admin' && admin && <section className="card"><CardTop title="Workspace access" subtitle="Assign roles to people with verified Supabase accounts." /><Table columns={['Email', 'Role', '']} rows={[{ id: 'signed-in', cells: [actor.email + ' (you)', <Badge text={actor.role} />, ''] }, ...staff.filter(member => member.email !== actor.email).map(member => ({ id: member.id, cells: [member.email, <Badge text={member.role} />, <button className="link-button" onClick={() => show('staff', member)}>Edit role</button>] }))]} /></section>}
-  </>
+    {selectedRole && <StaffList role={selectedRole} staff={staff} actor={actor} show={show} />}
+    </>
+  }
 
   if (route === 'invoices') {
     const filtered = sorted([...invoices, ...(data.documents || [])]).filter(invoice => includes(query, invoice.number, invoice.customer.name, invoice.customer.company) && (!invoiceState || invoiceState === invoice.status) && (!typeFilter || typeFilter === documentType(invoice)))

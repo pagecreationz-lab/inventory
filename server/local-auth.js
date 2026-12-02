@@ -40,6 +40,34 @@ function withAccountLock(action) {
   return next
 }
 
+export async function createLocalManager(email, password) {
+  const credentials = await hashPassword(password)
+  await withAccountLock(async () => {
+    const accounts = await localAccounts()
+    if (accounts.some(account => account.email === email)) fail('A sign-in account already exists for this email.', 409)
+    await writeLocalAccounts([...accounts, { email, name: email.split('@')[0], ...credentials }])
+  })
+  return () => withAccountLock(async () => {
+    const accounts = await localAccounts()
+    const remaining = accounts.filter(account => account.email !== email || account.salt !== credentials.salt)
+    if (remaining.length !== accounts.length) await writeLocalAccounts(remaining)
+  })
+}
+
+export async function resetLocalManagerPassword(email, password) {
+  const credentials = await hashPassword(password)
+  await withAccountLock(async () => {
+    const accounts = await localAccounts()
+    const account = accounts.find(user => user.email === email)
+    if (!account) fail('A manager sign-in account was not found.', 404)
+    Object.assign(account, credentials)
+    await writeLocalAccounts(accounts)
+    for (const [token, session] of sessions) {
+      if (session.actor.email === email) sessions.delete(token)
+    }
+  })
+}
+
 async function matchesPassword(account, password) {
   const candidate = await hashPassword(password, account.salt)
   return timingSafeEqual(Buffer.from(candidate.hash, 'hex'), Buffer.from(account.hash, 'hex'))

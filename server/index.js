@@ -4,13 +4,14 @@ import nodemailer from 'nodemailer'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { active, change, fail, status } from './model.js'
+import { active, change, fail, staffFields, status } from './model.js'
 import { importCsv } from './imports.js'
 import { supabase, readState, mutate } from './store.js'
 import { invoicePdf } from './pdf.js'
 import { documentStyle, invoiceFilename, postsSale } from '../shared/invoice.js'
+import { staffRole } from '../shared/staff.js'
 import { brandFor, logoError, prepareLogo } from './branding.js'
-import { localAccounts, localSignIn, localSignOut, localUpdateProfile, sessionActor, workspaceRoles } from './local-auth.js'
+import { createLocalManager, localAccounts, localSignIn, localSignOut, localUpdateProfile, resetLocalManagerPassword, sessionActor, workspaceRoles } from './local-auth.js'
 
 const app = express()
 const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY
@@ -91,9 +92,12 @@ function invoiceById(state, id) {
 app.get('/api/workspace', async (req, res) => {
   const { state } = await readState()
   authorize(req, state)
+  const configuredAdmin = process.env.ADMIN_EMAIL?.trim().toLowerCase()
   const staff = req.actor.role === 'Super admin' ? [
-    ...state.staff,
-    ...(req.accounts || []).filter(account => !state.staff.some(member => member.email === account.email)).map(account => ({ id: account.email, email: account.email, role: account.role }))
+    ...state.staff.filter(member => member.email !== configuredAdmin),
+    ...(req.accounts || []).filter(account => account.role && account.email !== configuredAdmin && !state.staff.some(member => member.email === account.email))
+      .map(({ email, role }) => ({ id: email, email, role, protected: role === 'Super admin' })),
+    ...(configuredAdmin ? [{ id: configuredAdmin, email: configuredAdmin, role: 'Super admin', protected: true }] : [])
   ] : []
   const assetById = new Map(state.assets.map(asset => [asset.id, asset]))
   const invoiceNumberById = new Map(state.invoices.map(invoice => [invoice.id, invoice.number]))
@@ -114,8 +118,110 @@ app.post('/api/logo-preview', async (req, res) => {
   res.json({ logo })
 })
 
+async function createManagerLogin(email, password) {
+  if (!supabase) return createLocalManager(email, password)
+  const { data, error } = await supabase.auth.admin.createUser({ email, password, email_confirm: true })
+  if (['email_exists', 'user_already_exists'].includes(error?.code)) fail('A sign-in account already exists for this email.', 409)
+  if (error?.code === 'weak_password') fail('Choose a password that meets the Supabase password requirements.')
+  if (error || !data?.user?.id) fail('Supabase could not create this manager account.', 502)
+  return async () => {
+    const { error: cleanupError } = await supabase.auth.admin.deleteUser(data.user.id)
+    if (cleanupError) throw cleanupError
+  }
+}
+
+function validateStaffPassword(password) {
+  if (typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 72) {
+    fail('Use a password of at least 8 characters and at most 72 bytes.')
+  }
+}
+
+async function saveStaff(req) {
+  const fields = staffFields(req.body, req.actor)
+  const { email, role } = fields
+  const bootstrapAdmin = supabase ? process.env.ADMIN_EMAIL?.trim().toLowerCase() : req.accounts.find(account => account.role === 'Super admin')?.email
+  if (email === bootstrapAdmin) fail('The initial admin account role cannot be changed here.')
+  const { password = '', scopeRole, id } = req.body
+  if (scopeRole !== undefined && (!workspaceRoles.includes(scopeRole) || (role !== scopeRole && (role !== 'Disabled' || !id)))) {
+    fail('Choose the role for this staff list.')
+  }
+  function verifyRoleChange(state) {
+    authorize(req, state)
+    const existing = state.staff.find(member => member.email === email)
+    const currentRole = getRole(state, email, req.accounts)
+    const previousRole = staffRole({ role: currentRole, previousRole: existing?.previousRole })
+    if ((password !== '' || (scopeRole !== undefined && !id)) && currentRole) fail('A workspace role already exists for this email.', 409)
+    if (scopeRole !== undefined && id && ((existing?.id ?? email) !== id || previousRole !== scopeRole)) {
+      fail('This account changed. Reopen its current role and try again.', 409)
+    }
+    return previousRole
+  }
+  const saveRole = () => mutate(state => {
+    const previousRole = verifyRoleChange(state)
+    return change(state, 'staff', { ...fields, previousRole }, req.actor)
+  })
+  if (password === '') return saveRole()
+  if (role !== 'Manager') fail('Set an initial password only for a new manager.')
+  validateStaffPassword(password)
+
+  const { state } = await readState()
+  verifyRoleChange(state)
+  const removeLogin = await createManagerLogin(email, password)
+  let member
+  try {
+    member = await saveRole()
+  } catch (error) {
+    // If the write response was lost, keep the login for any role that was saved.
+    try {
+      const { state: current } = await readState()
+      member = current.staff.find(entry => entry.email === email)
+      if (!member) await removeLogin()
+    } catch {
+      fail('Account setup could not be verified. Check workspace access before trying again.', 503)
+    }
+    if (member?.role !== 'Manager') throw error
+  }
+  return member
+}
+
+async function findSupabaseManager(email) {
+  const perPage = 100
+  for (let page = 1; ; page++) {
+    const { data, error } = await supabase.auth.admin.listUsers({ page, perPage })
+    if (error) fail('Supabase could not look up this manager account.', 502)
+    const account = data.users.find(user => !user.is_sso_user && user.email?.toLowerCase() === email)
+    if (account) return account
+    if (data.users.length < perPage) fail('A manager sign-in account was not found.', 404)
+  }
+}
+
+async function resetManagerPassword(req) {
+  const { email } = staffFields({ email: req.body.email, role: 'Manager' }, req.actor)
+  const { password } = req.body
+  validateStaffPassword(password)
+  async function verifyManagerRole() {
+    const { state } = await readState()
+    authorize(req, state)
+    if (getRole(state, email, req.accounts) !== 'Manager') fail('Select an active manager account.', 404)
+  }
+  await verifyManagerRole()
+  if (!supabase) {
+    await resetLocalManagerPassword(email, password)
+  } else {
+    const account = await findSupabaseManager(email)
+    if (!account.email_confirmed_at) fail('Confirm this manager’s email in Supabase before resetting the password.')
+    await verifyManagerRole()
+    const { error } = await supabase.auth.admin.updateUserById(account.id, { password })
+    if (error?.code === 'weak_password') fail('Choose a password that meets the Supabase password requirements.')
+    if (error) fail('Supabase could not reset this manager’s password.', 502)
+  }
+  return { ok: true }
+}
+
 app.post('/api/actions/:action', async (req, res) => {
   if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) fail('Invalid request.')
+  if (req.params.action === 'staff') return res.json(await saveStaff(req))
+  if (req.params.action === 'staff-password') return res.json(await resetManagerPassword(req))
   if (req.params.action === 'branding' && req.actor.role !== 'Super admin') fail('This action requires a super admin.', 403)
   if (['branding', 'invoice'].includes(req.params.action) && req.body.logo) {
     const logo = await prepareLogo(req.body.logo)
@@ -125,11 +231,6 @@ app.post('/api/actions/:action', async (req, res) => {
   const result = await mutate(state => {
     authorize(req, state)
     if (req.params.action === 'import') return importCsv(state, req.body, req.actor)
-    if (req.params.action === 'staff' && req.actor.role === 'Super admin') {
-      const email = typeof req.body.email === 'string' && req.body.email.trim().toLowerCase()
-      const bootstrapAdmin = (supabase ? process.env.ADMIN_EMAIL?.trim().toLowerCase() : req.accounts.find(account => account.role === 'Super admin')?.email)
-      if (email === bootstrapAdmin) fail('The initial admin account role cannot be changed here.')
-    }
     return change(state, req.params.action, req.body, req.actor)
   })
   res.json(result)

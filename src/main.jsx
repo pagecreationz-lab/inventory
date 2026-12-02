@@ -287,7 +287,7 @@ function App() {
       </header>
       <main>
         {route === 'dashboard' ? <Dashboard data={data} navigate={navigate} show={show} /> :
-          <WorkspacePage key={route} route={route} data={data} filter={assetFilter} navigate={navigate} show={show} />}
+          <WorkspacePage key={route} route={route} data={data} filter={assetFilter} show={show} />}
         <footer>{visibleBrandName(brand.name) && <span>{brand.name}</span>}<span><i /> {brand.workspace}</span></footer>
       </main>
     </div>

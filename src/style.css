@@ -194,12 +194,11 @@ select { appearance: none; padding-right: 32px; background-image: url("data:imag
 .tabs button { padding: 7px 12px; min-height: 36px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--muted); font-weight: 700; font-size: 14px; }
 .tabs button:hover { background: #eff2fe; }
 .tabs button.selected { background: #e9edff; color: #37479d; border-color: #dce3ff; }
-.category-cards, .portal-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
-.category-card, .portal-card { padding: 17px; display: flex; flex-direction: column; gap: 9px; }
+.category-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 15px; }
+.category-card { padding: 17px; display: flex; flex-direction: column; gap: 9px; }
 .category-card > div:first-child { display: flex; justify-content: space-between; }
-.category-card p, .portal-card p { color: var(--muted); font-size: 14px; }
+.category-card p { color: var(--muted); font-size: 14px; }
 .category-totals { margin-top: auto; padding-top: 12px; display: flex; flex-wrap: wrap; gap: 9px 15px; font-size: 13px; }
-.portal-card .button { align-self: flex-start; margin-top: auto; }
 .report-filters { display: flex; flex-wrap: wrap; gap: 9px; align-items: flex-end; margin-bottom: 16px; }
 .report-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 700; }
 .report-filters .error { align-self: center; }
@@ -425,7 +424,7 @@ footer i { width: 6px; height: 6px; display: inline-block; background: #5064d2; 
   .card-top { padding-inline: 12px; }
   .card-top h2 { font-size: 16px; }
   .card-top p { font-size: 12px; }
-  .category-cards, .portal-grid { grid-template-columns: minmax(0,1fr); }
+  .category-cards { grid-template-columns: minmax(0,1fr); }
   .filters > .filter-count { margin-left: 0; }
   .modal-content, .modal-form { padding-inline: 12px; }
   .invoice-line { grid-template-columns: 1fr 1fr 32px; }
