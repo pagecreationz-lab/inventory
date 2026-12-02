@@ -221,9 +221,10 @@ function App() {
   }
 
   async function perform(action, values, success) {
-    await request('/actions/' + action, token, { method: 'POST', body: JSON.stringify(values) })
+    const response = await request('/actions/' + action, token, { method: 'POST', body: JSON.stringify(values) })
+    const message = typeof success === 'function' ? success(await response.json()) : success
     close()
-    setNotice(success)
+    setNotice(message)
     await refresh().catch(err => setNotice('Saved. Refresh to reload the workspace. ' + err.message))
   }
 

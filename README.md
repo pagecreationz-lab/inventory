@@ -26,6 +26,38 @@ Without Supabase credentials, Revampfy runs on loopback. A new workspace starts 
 
 For a production build, run `npm run build`, set `NODE_ENV=production` and run `npm start`. Express serves both the built frontend and API. If deploying behind a reverse proxy, terminate HTTPS there and set the listening `HOST` and `PORT` as needed.
 
+## Deploy to Vercel
+
+1. Create a Supabase project, run [the inventory migration](supabase/migrations/001_inventory.sql) in its SQL Editor, then create a confirmed email/password user in **Authentication → Users**. Use that user's email as `ADMIN_EMAIL`.
+2. Link this folder to a Vercel project from PowerShell.
+
+   ```powershell
+   Set-Location D:\inventory
+   npx vercel login
+   npx vercel link
+   ```
+
+3. In Vercel, open **Project → Settings → Environment Variables** and add the four values below to **Production**. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+
+   | Variable | Value |
+   |---|---|
+   | `SUPABASE_URL` | Supabase project URL |
+   | `SUPABASE_PUBLISHABLE_KEY` | The Supabase publishable key |
+   | `SUPABASE_SECRET_KEY` | The Supabase server-side secret key. Save as a Secret in Vercel. |
+   | `ADMIN_EMAIL` | The confirmed Supabase user's email |
+
+4. Deploy from the same folder. [Vercel CLI deployment guide](https://vercel.com/docs/projects/deploy-from-cli)
+
+   ```powershell
+   npx vercel deploy --prod
+   ```
+
+5. Open `/login` on the returned URL and sign in with the Supabase user. For a manager, create a second confirmed Supabase user and assign **Manager** under **Users → Super admin** in Revampfy.
+
+The checked-in Vercel configuration builds Vite into `dist` and sends `/api/*` to the Express function. Use the project folder as the root directory and Vite as the framework preset. The hosted workspace uses Supabase data and accounts. A new Supabase workspace starts empty, with starter categories. Local records and users require a separate migration.
+
+For invoice email, add the optional `SMTP_*` variables from `.env.example` in Vercel and redeploy. Use your provider's authenticated SMTP port, usually 587 or 465. [Vercel SMTP support](https://vercel.com/kb/guide/serverless-functions-and-smtp)
+
 ## White-label setup
 
 Sign in with an admin account and open **Branding**. Set the brand and workspace names, logo, accent color, invoice business name and address, and support email. Logo uploads accept PNG, JPG or JPEG files up to 300 KB. Logos are fitted proportionally in the workspace and on invoices. The accent applies to the shared sign-in, workspace and every invoice template. PDF downloads use the current branding, including when a prior invoice is downloaded again.

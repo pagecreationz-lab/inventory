@@ -4,6 +4,7 @@ import { Badge, ProductIcon, Table, dateLabel, gap, money, net, rounded, stockSt
 import { defaultBrand, fitLogo, invoiceBillFrom, invoiceBrand, invoiceStyles, logoMaxBytes, minimumLogoScale, readableAccent, templateAccent, visibleBrandName } from '../shared/branding'
 import { gstAmounts, gstDisplaySections, gstQuantities, gstSections, gstTemplate, inrInWords } from '../shared/gst'
 import { documentStyle, documentType, documentTypes, invoiceBalanceDue, invoiceFilename, invoiceTax, postsSale, receiptLine } from '../shared/invoice'
+import { importFormats, importMaxBytes, importMaxRows } from '../shared/imports'
 
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' })
 const due = () => {
@@ -48,12 +49,14 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
   const { assets, categories, customers, payments } = data
   const save = (action, values, success) => perform(action, { ...values, ...(item?.id ? { id: item.id, revision: item.revision ?? null } : {}) }, success)
   if (type.endsWith('-delete')) return <DeleteRecord type={type} item={item} data={data} close={close} save={save} />
+  if (type === 'import') return <ImportForm kind={item.kind} close={close} perform={perform} />
   if (type === 'profile') return <ProfileForm actor={data.actor} close={close} updateProfile={updateProfile} />
   if (type === 'asset') return <Shell title={item ? 'Edit asset' : 'Add asset'} close={close}>
     {!categories.length ? <div className="modal-content"><p>Create a category before adding an asset.</p><Action primary onClick={() => show('category')}>Add category</Action></div> :
       <Form close={close} label="Save asset" submit={values => save('asset', values, 'Asset saved.')}>
         <Field label="Product name" name="name" defaultValue={item?.name} required maxLength={120} autoFocus />
         <div className="form-grid"><Field label="SKU" name="sku" defaultValue={item?.sku} required maxLength={40} /><Field label="Category"><select name="category" defaultValue={item?.category || ''} required><option value="" disabled>Select category</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></Field></div>
+        <Field label="Description (optional)"><textarea name="description" defaultValue={item?.description ?? ''} rows={3} maxLength={300} placeholder="Model, specifications, or condition" /></Field>
         <div className="form-grid"><Field label="Purchase price (₹)" name="cost" type="number" min="0" step="0.01" defaultValue={item?.cost} required /><Field label="Selling price (₹)" name="price" type="number" min="0" step="0.01" defaultValue={item?.price} required /></div>
         <div className="form-grid"><Field label="Discount (%)" name="discount" type="number" min="0" max="100" step="0.01" defaultValue={item?.discount ?? 0} required /><Field label="Low stock threshold" name="threshold" type="number" min="0" step="1" defaultValue={item?.threshold ?? 5} required /></div>
         {!item && <Field label="Opening stock" name="stock" type="number" min="0" step="1" defaultValue="0" required />}
@@ -63,6 +66,7 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
     const product = assets.find(asset => asset.id === item.id) || item
     return <Shell title="Asset details" close={close}><div className="modal-content">
       <div className="detail-product"><ProductIcon category={product.category} /><div><h3>{product.name}</h3><p>{product.sku} · {categories.find(category => category.id === product.category)?.name}</p></div><Badge text={stockStatus(product)} /></div>
+      {product.description && <div className="asset-description"><h4>Description</h4><p>{product.description}</p></div>}
       <div className="detail-grid">{[['Available stock', product.stock], ['Low stock threshold', product.threshold], ['Purchase price', money(product.cost)], ['Selling price', money(product.price)], ['Discount', product.discount + '%'], ['Net selling price', money(net(product))]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
       <div className="modal-actions"><button type="button" className="button danger-outline" onClick={() => show('asset-delete', product)}>Delete asset</button><Action onClick={() => show('asset', product)}>Edit asset</Action><Action primary onClick={() => show('purchase', product)}><Plus size={16} /> Record purchase</Action></div>
     </div></Shell>
@@ -97,6 +101,27 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
     </Shell>
   }
   return <Shell title="Help & support" close={close}><div className="modal-content"><div className="help-section"><h3>Set up stock</h3><p>Create categories and assets, then record purchases as inventory comes in.</p><h3>Invoice a sale</h3><p>Add a customer, choose a template and select products. Creating the invoice deducts the quantities from stock.</p><h3>Collect and report</h3><p>Open an invoice to download or email it, record incoming payments in Invoice Collections, and export sales records from Reports.</p>{data.branding.supportEmail && <p className="support-contact"><a className="link-button" href={'mailto:' + data.branding.supportEmail}>{data.branding.supportEmail}</a></p>}</div><div className="modal-actions"><Action onClick={close}>Close</Action></div></div></Shell>
+}
+
+function ImportForm({ kind, close, perform }) {
+  const { label, required, optional, instructions } = importFormats[kind]
+  const template = [...required, ...optional].join(',') + '\r\n'
+  async function submit({ file }) {
+    if (!file?.size || file.size > importMaxBytes) throw new Error('Choose a nonempty CSV file up to 64 KB.')
+    const bytes = await file.arrayBuffer()
+    let csv
+    try { csv = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+    catch { throw new Error('Save the file as UTF-8 CSV and try again.') }
+    await perform('import', { kind, csv }, ({ count }) => 'Imported ' + count + (count === 1 ? ' record.' : ' records.'))
+  }
+  return <Shell title={'Import ' + label} close={close}>
+    <Form close={close} label={'Import ' + label} submit={submit}>
+      {instructions && <p>{instructions}</p>}
+      <p>Use a UTF-8 CSV with up to {importMaxRows} data rows and a file size of 64 KB or less.</p>
+      <a className="link-button" href={'data:text/csv;charset=utf-8,' + encodeURIComponent(template)} download={label + '-template.csv'}>Download CSV template</a>
+      <Field label="CSV file" type="file" name="file" accept=".csv,text/csv" required />
+    </Form>
+  </Shell>
 }
 
 function DeleteRecord({ type, item, data, close, save }) {

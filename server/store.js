@@ -6,6 +6,7 @@ import { fail, freshState } from './model.js'
 const { SUPABASE_URL, SUPABASE_SECRET_KEY, SUPABASE_SERVICE_ROLE_KEY } = process.env
 const secret = SUPABASE_SECRET_KEY || SUPABASE_SERVICE_ROLE_KEY
 if (Boolean(SUPABASE_URL) !== Boolean(secret)) throw new Error('Set both SUPABASE_URL and a Supabase server key.')
+if (process.env.VERCEL === '1' && !SUPABASE_URL) throw new Error('Set the Supabase environment variables in Vercel to run the hosted workspace.')
 if (!SUPABASE_URL && process.env.NODE_ENV === 'production' && process.env.DEMO_MODE !== 'true') throw new Error('Production requires Supabase or explicit DEMO_MODE=true.')
 export const supabase = SUPABASE_URL ? createClient(SUPABASE_URL, secret, { auth: { autoRefreshToken: false, persistSession: false } }) : null
 

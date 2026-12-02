@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { ArrowDownToLine, Box, Boxes, CircleAlert, ClipboardList, CreditCard, FileText, Laptop, Layers3, Monitor, MoreHorizontal, Package, Pencil, Plus, Search, Tag, Trash2, TrendingUp, Wallet } from 'lucide-react'
+import { ArrowDownToLine, Box, Boxes, CircleAlert, ClipboardList, CreditCard, FileText, Laptop, Layers3, Monitor, MoreHorizontal, Package, Pencil, Plus, Search, Tag, Trash2, TrendingUp, Upload, Wallet } from 'lucide-react'
 import { documentStyle, documentType, documentTypes } from '../shared/invoice'
 
 export const money = (value, options = {}) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0, ...options }).format(value)
@@ -172,6 +172,10 @@ function Tabs({ options, active, onChange }) {
   return <div className="tabs" aria-label="Views">{options.map(option => <button key={option} aria-pressed={active === option} className={active === option ? 'selected' : ''} onClick={() => onChange(option)}>{option}</button>)}</div>
 }
 
+function ImportButton({ kind, show }) {
+  return <Button onClick={() => show('import', { kind })}><Upload size={17} /> Import CSV</Button>
+}
+
 export function WorkspacePage({ route, data, filter, navigate, show }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
@@ -183,7 +187,7 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
   const admin = actor.role === 'Super admin'
   if (route === 'assets') {
     const filtered = assets.filter(asset => includes(query, asset.name, asset.sku) && (!category || category === asset.category) && (!stock || (stock === 'alerts' ? asset.stock <= asset.threshold : stockStatus(asset) === stock)))
-    return <><PageHead title="Assets" description="Manage stock, purchase costs, selling prices, discounts and margins."><Button onClick={() => show('purchase')}><ClipboardList size={17} /> Record purchase</Button><Button variant="primary" onClick={() => show('asset')}><Plus size={18} /> Add asset</Button></PageHead>
+    return <><PageHead title="Assets" description="Manage stock, purchase costs, selling prices, discounts and margins."><ImportButton kind="asset" show={show} /><Button onClick={() => show('purchase')}><ClipboardList size={17} /> Record purchase</Button><Button variant="primary" onClick={() => show('asset')}><Plus size={18} /> Add asset</Button></PageHead>
       <Tabs options={['Products', 'Stock movements']} active={tab} onChange={setTab} />
       <section className="card table-card">{tab === 'Products' ? <>
         <div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search products or SKU" /><select aria-label="Category" value={category} onChange={event => setCategory(event.target.value)}><option value="">All categories</option>{categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select><select aria-label="Stock status" value={stock} onChange={event => setStock(event.target.value)}><option value="">All stock statuses</option><option value="alerts">Stock alerts</option>{['In stock', 'Low stock', 'Out of stock'].map(item => <option key={item}>{item}</option>)}</select><span className="filter-count">{filtered.length} products</span></div>
@@ -192,14 +196,14 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
       </section></>
   }
 
-  if (route === 'categories') return <><PageHead title="Categories" description="Organize products and see stock levels by category."><Button variant="primary" onClick={() => show('category')}><Plus size={18} /> Add category</Button></PageHead>
+  if (route === 'categories') return <><PageHead title="Categories" description="Organize products and see stock levels by category."><ImportButton kind="category" show={show} /><Button variant="primary" onClick={() => show('category')}><Plus size={18} /> Add category</Button></PageHead>
     {!categories.length ? <section className="card empty-state"><Tag size={25} /><strong>Add a category to organize your assets.</strong></section> : <div className="category-cards">{categories.map(item => {
       const products = assets.filter(asset => asset.category === item.id)
       return <article className="card category-card" key={item.id}><div><ProductIcon category={item.id} /><RecordActions kind="category" item={item} show={show} /></div><h2>{item.name}</h2><p>{item.description || 'No description'}</p><div className="category-totals"><span><strong>{products.length}</strong> products</span><span><strong>{products.reduce((sum, asset) => sum + asset.stock, 0)}</strong> units</span></div></article>
     })}</div>}</>
 
   if (route === 'users') return <><PageHead title="Users" description="Manage customer contacts and workspace access.">
-    {tab === 'Customers' && <Button variant="primary" onClick={() => show('customer')}><Plus size={18} /> Add customer</Button>}
+    {tab === 'Customers' && <><ImportButton kind="customer" show={show} /><Button variant="primary" onClick={() => show('customer')}><Plus size={18} /> Add customer</Button></>}
     {tab === 'Super admin' && <Button variant="primary" onClick={() => show('staff')}><Plus size={18} /> Assign role</Button>}
   </PageHead><Tabs options={['Customers', 'Manager portal', ...(admin ? ['Super admin'] : [])]} active={tab} onChange={setTab} />
     {tab === 'Customers' && <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search customers" /></div><Table columns={['Customer', 'Company', 'Email', 'Address', 'Invoices', 'Outstanding', '']} rows={customers.filter(customer => includes(query, customer.name, customer.company, customer.email, customer.address)).map(customer => {
@@ -214,7 +218,7 @@ export function WorkspacePage({ route, data, filter, navigate, show }) {
 
   if (route === 'invoices') {
     const filtered = sorted([...invoices, ...(data.documents || [])]).filter(invoice => includes(query, invoice.number, invoice.customer.name, invoice.customer.company) && (!invoiceState || invoiceState === invoice.status) && (!typeFilter || typeFilter === documentType(invoice)))
-    return <><PageHead title="Invoices" description="Create invoices, estimates, quotes, bills, receipts and purchase orders."><Button variant="primary" onClick={() => show('invoice')}><Plus size={18} /> New Invoice</Button></PageHead>
+    return <><PageHead title="Invoices" description="Create invoices, estimates, quotes, bills, receipts and purchase orders."><ImportButton kind="invoice" show={show} /><Button variant="primary" onClick={() => show('invoice')}><Plus size={18} /> New Invoice</Button></PageHead>
       <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search documents or contacts" /><select aria-label="Filter document type" value={typeFilter} onChange={event => setTypeFilter(event.target.value)}><option value="">All document types</option>{Object.entries(documentTypes).map(([id, type]) => <option key={id} value={id}>{type.label}</option>)}</select><select aria-label="Document status" value={invoiceState} onChange={event => setInvoiceState(event.target.value)}><option value="">All statuses</option>{['Unsent', 'Sent', 'Issued', 'Partial', 'Overdue', 'Paid'].map(item => <option key={item}>{item}</option>)}</select></div>
         <InvoiceTable invoices={filtered} show={show} />
       </section></>

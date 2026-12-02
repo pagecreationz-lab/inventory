@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/revampfy.js": {
+      "includeFiles": "node_modules/pdfkit/js/data/**",
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [
+    { "source": "/api/:__revampfy_path(.+)", "destination": "/api/revampfy" },
+    { "source": "/login", "destination": "/index.html" },
+    { "source": "/workspace", "destination": "/index.html" }
+  ]
+}

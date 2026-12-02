@@ -239,7 +239,7 @@ function billFromDetails(value) {
   return { name: name.trim(), address: address.trim(), email: emailAddress(email, false) }
 }
 
-export function change(state, action, body, actor) {
+export function change(state, action, body, actor, { allowInvoiceUnitPrice = false } = {}) {
   const { assets, categories, customers, invoices, movements, payments, staff } = state
   switch (action) {
     case 'branding': {
@@ -258,8 +258,13 @@ export function change(state, action, body, actor) {
       const sku = required(body.sku, 'SKU', 40).toUpperCase()
       if (active(assets).some(asset => asset.sku === sku && asset.id !== body.id)) fail('This SKU is already in use.')
       entity(categories, body.category, 'Category')
+      const { description } = body
+      if (description !== undefined && (typeof description !== 'string' || description.trim().length > 300)) {
+        fail('Enter an asset description of up to 300 characters.')
+      }
       const fields = {
         name: required(body.name, 'Product name'), sku, category: body.category,
+        ...(description === undefined ? {} : { description: description.trim() }),
         cost: number(body.cost, 'purchase price'), price: number(body.price, 'selling price'),
         discount: number(body.discount ?? 0, 'discount', { max: 100 }),
         threshold: number(body.threshold ?? 5, 'stock threshold', { max: 1e6, integer: true })
@@ -355,6 +360,7 @@ export function change(state, action, body, actor) {
         const quantity = number(item.quantity, 'quantity', { min: 1, max: 1e6, integer: true })
         const discount = number(item.discount ?? (type === 'purchase-order' ? 0 : asset.discount), 'discount', { max: 100 })
         if (type === 'purchase-order') asset = { ...asset, price: number(item.unitPrice ?? (item.sourceIndex != null ? asset.price : asset.cost), 'unit cost') }
+        else if (allowInvoiceUnitPrice && item.unitPrice !== undefined) asset = { ...asset, price: number(item.unitPrice, 'unit price') }
         const line = makeLine(asset, quantity, discount)
         return gst ? gstLine(item, line) : line
       })

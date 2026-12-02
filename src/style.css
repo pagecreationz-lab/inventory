@@ -225,6 +225,8 @@ footer i { width: 6px; height: 6px; display: inline-block; background: #5064d2; 
 .detail-product { display: flex; gap: 10px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
 .detail-product > div { flex: 1; }
 .detail-product p, .modal-content > p, .help-section p { color: var(--muted); font-size: 14px; }
+.asset-description h4 { margin: 0 0 4px; font-size: 13px; }
+.asset-description p { color: var(--muted); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
 .detail-grid > div { padding: 8px; background: #f4f6fe; border-radius: 6px; display: grid; gap: 3px; overflow-wrap: anywhere; }
 .detail-grid small { color: var(--muted); }

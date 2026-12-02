@@ -3,7 +3,9 @@ import express from 'express'
 import nodemailer from 'nodemailer'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { active, change, fail, status } from './model.js'
+import { importCsv } from './imports.js'
 import { supabase, readState, mutate } from './store.js'
 import { invoicePdf } from './pdf.js'
 import { documentStyle, invoiceFilename, postsSale } from '../shared/invoice.js'
@@ -122,6 +124,7 @@ app.post('/api/actions/:action', async (req, res) => {
   }
   const result = await mutate(state => {
     authorize(req, state)
+    if (req.params.action === 'import') return importCsv(state, req.body, req.actor)
     if (req.params.action === 'staff' && req.actor.role === 'Super admin') {
       const email = typeof req.body.email === 'string' && req.body.email.trim().toLowerCase()
       const bootstrapAdmin = (supabase ? process.env.ADMIN_EMAIL?.trim().toLowerCase() : req.accounts.find(account => account.role === 'Super admin')?.email)
@@ -187,6 +190,11 @@ app.use((error, _req, res, _next) => {
   res.status(code).json({ error: error.status ? error.message : 'The workspace service could not complete the request.' })
 })
 
-const host = process.env.HOST || '127.0.0.1'
-if (!supabase && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Local credential mode requires a loopback HOST. Connect Supabase for a hosted workspace.')
-app.listen(Number(process.env.PORT || 4000), host, () => console.log('Revampfy API listening on port ' + (process.env.PORT || 4000)))
+export default app
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const host = process.env.HOST || '127.0.0.1'
+  if (!supabase && !['127.0.0.1', '::1', 'localhost'].includes(host)) throw new Error('Local credential mode requires a loopback HOST. Connect Supabase for a hosted workspace.')
+  const port = Number(process.env.PORT || 4000)
+  app.listen(port, host, () => console.log('Revampfy API listening on port ' + port))
+}
