@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { invoiceBrandModes, invoiceBrandNameMax, invoiceStyles, minimumLogoScale } from '../shared/branding.js'
 import { gstAmounts, gstModes, gstSections, gstTemplate, roundMoney } from '../shared/gst.js'
 import { documentStyle, documentType, documentTypes, invoiceTax, postsSale, receiptLine } from '../shared/invoice.js'
+import { adminInventory, inventoryScope, sharedInventory } from '../shared/inventory.js'
 import { staffRole } from '../shared/staff.js'
 import { logoError, validLogo } from './branding.js'
 
@@ -25,7 +26,7 @@ export function freshState() {
     { id: 'licenses', name: 'Licenses', description: 'Software subscriptions and digital licenses.' },
     { id: 'accessories', name: 'Accessories', description: 'Peripherals, displays, and other add-ons.' }
   ]
-  return { categories, assets: [], customers: [], invoices: [], movements: [], payments: [], emails: [], staff: [], nextInvoice: 1, nextDocumentNumbers: {} }
+  return { categories, assets: [], customers: [], invoices: [], movements: [], payments: [], emails: [], staff: [], activity: [], nextInvoice: 1, nextDocumentNumbers: {} }
 }
 
 export const invoiceNumber = next => 'INV-' + String(next).padStart(4, '0')
@@ -53,6 +54,44 @@ function entity(items, id, label) {
   const item = items.find(record => record.id === id && !record.deletedAt)
   if (!item) fail(label + ' was not found.', 404)
   return item
+}
+
+export function canViewInvoice(invoice, actor, findInvoice) {
+  if (actor.role === 'Super admin') return true
+  // Older invoices have no recorded creator. Keep them private.
+  if (inventoryScope(invoice) !== sharedInventory || invoice.createdByRole !== 'Manager') return false
+  if (!invoice.receipt) return true
+  const source = findInvoice(invoice.receipt.invoiceId)
+  return source?.createdByRole === 'Manager' && inventoryScope(source) === sharedInventory
+}
+
+export function requireInventoryScope(scope, actor) {
+  if (scope !== sharedInventory && scope !== adminInventory) fail('Choose an inventory.')
+  if (scope === adminInventory && actor.role !== 'Super admin') fail('This inventory requires a super admin.', 403)
+  return scope
+}
+
+export function newInvoiceScope(actor) {
+  return actor.role === 'Super admin' ? adminInventory : sharedInventory
+}
+
+function catalogEntity(records, id, label, actor, scope) {
+  const record = entity(records, id, label)
+  const actual = inventoryScope(record)
+  if ((actual === adminInventory && actor.role !== 'Super admin') || (scope !== undefined && actual !== scope)) fail(label + ' was not found.', 404)
+  return record
+}
+
+function catalogScope(records, body, label, actor) {
+  return body.id
+    ? inventoryScope(catalogEntity(records, body.id, label, actor, body.inventoryScope))
+    : requireInventoryScope(body.inventoryScope ?? sharedInventory, actor)
+}
+
+export function workspaceInvoice(state, id, actor) {
+  const invoice = entity(state.invoices, id, 'Invoice')
+  if (!canViewInvoice(invoice, actor, sourceId => state.invoices.find(item => item.id === sourceId))) fail('Invoice was not found.', 404)
+  return invoice
 }
 
 function checkRevision(record, request) {
@@ -150,7 +189,7 @@ function invoiceInventory(state, invoice, previous) {
   for (const [assetId, { quantity, originalCost, originalQty }] of changes) {
     if (quantity === 0) continue
     const asset = state.assets.find(asset => asset.id === assetId)
-    if (!asset) fail('An asset linked to this invoice could not be found.', 409)
+    if (!asset || inventoryScope(asset) !== inventoryScope(invoice)) fail('An asset linked to this invoice could not be found.', 409)
     if (quantity > 0 && asset.deletedAt) fail('A deleted asset cannot be added to an invoice.', 409)
     if (quantity > asset.stock) fail('Only ' + asset.stock + ' additional units of ' + asset.name + ' are available.')
     const unitCost = quantity < 0 ? round(originalCost / originalQty) : asset.cost
@@ -170,12 +209,12 @@ function requireInvoiceIdle(state, invoice) {
   }
 }
 
-function selectInvoiceNumber(state, previous, requested, type) {
+function selectInvoiceNumber(state, previous, requested, type, scope) {
   const value = requested ?? ''
   if (typeof value !== 'string' || (value.trim() && !/^[a-z0-9][a-z0-9._\/-]{0,31}$/i.test(value.trim()))) {
     fail('Use up to 32 letters, digits, periods, hyphens, underscores, or slashes in the invoice number. Start with a letter or digit.')
   }
-  const reserved = new Set(state.invoices.filter(invoice => invoice.id !== previous?.id)
+  const reserved = new Set(state.invoices.filter(invoice => invoice.id !== previous?.id && inventoryScope(invoice) === scope)
     .flatMap(invoice => [invoice.number, ...(invoice.previousNumbers || [])]).map(number => number.toUpperCase()))
   const chosen = value.trim() || previous?.number
   if (chosen) {
@@ -183,10 +222,10 @@ function selectInvoiceNumber(state, previous, requested, type) {
     return chosen
   }
   let generated
-  if (type === 'invoice') {
+  if (type === 'invoice' && scope === sharedInventory) {
     do { generated = invoiceNumber(state.nextInvoice++) } while (reserved.has(generated))
   } else {
-    const counters = state.nextDocumentNumbers ??= {}
+    const counters = scope === adminInventory ? (state.nextAdminDocumentNumbers ??= {}) : (state.nextDocumentNumbers ??= {})
     let next = counters[type] ?? 1
     do { generated = documentTypes[type].prefix + '-' + String(next++).padStart(4, '0') } while (reserved.has(generated))
     counters[type] = next
@@ -215,21 +254,23 @@ function documentHeaderName(requested, fallback) {
   return brandName(requested, 'Brand name', invoiceBrandNameMax)
 }
 
-function saveReceipt(state, body, previous) {
+function saveReceipt(state, body, previous, actor) {
   const payment = entity(state.payments, body.paymentId ?? previous?.receipt.paymentId, 'Payment')
+  const source = workspaceInvoice(state, payment.invoiceId, actor)
   if (previous && previous.receipt.paymentId !== payment.id) fail('Create another receipt for a different payment.')
   if (active(state.invoices).some(record => record.id !== previous?.id && record.receipt?.paymentId === payment.id)) fail('A receipt already exists for this payment.', 409)
-  const source = entity(state.invoices, payment.invoiceId, 'Invoice')
   const { template = 'Modern' } = body
   if (!templates.includes(template) || template === gstTemplate) fail('Select a standard PDF template for the receipt.')
   const brandingMode = documentBrandingMode(body.brandingMode, previous ? previous.brandingMode : source.brandingMode)
   const headerName = documentHeaderName(body.headerName, previous ? previous.headerName : source.headerName)
   const logoScale = number(body.logoScale ?? previous?.logoScale ?? source.logoScale ?? 100, 'logo size', { min: minimumLogoScale, max: 100, integer: true })
-  const receiptNumber = selectInvoiceNumber(state, previous, body.number, 'receipt')
+  const scope = previous ? inventoryScope(previous) : newInvoiceScope(actor)
+  const receiptNumber = selectInvoiceNumber(state, previous, body.number, 'receipt', scope)
   const receipt = {
     logo: source.logo, logoScale: source.logoScale, accent: source.accent,
     ...previous, ...receiptDetails(source, payment), id: previous?.id || randomUUID(), type: 'receipt',
-    number: receiptNumber, template, logoScale, brandingMode, headerName, revision: randomUUID(), sentAt: undefined, notes: String(body.notes ?? '').trim().slice(0, 1000),
+    number: receiptNumber, template, logoScale, brandingMode, headerName, createdByRole: previous ? previous.createdByRole : actor.role, inventoryScope: scope,
+    revision: randomUUID(), sentAt: undefined, notes: String(body.notes ?? '').trim().slice(0, 1000),
     ...(previous && receiptNumber !== previous.number ? { previousNumbers: [...new Set([...(previous.previousNumbers || []), previous.number])] } : {})
   }
   if (previous) state.invoices[state.invoices.indexOf(previous)] = receipt
@@ -278,15 +319,16 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       return state.branding
     }
     case 'asset': {
+      const scope = catalogScope(assets, body, 'Asset', actor)
       const sku = required(body.sku, 'SKU', 40).toUpperCase()
-      if (active(assets).some(asset => asset.sku === sku && asset.id !== body.id)) fail('This SKU is already in use.')
-      entity(categories, body.category, 'Category')
+      if (active(assets).some(asset => inventoryScope(asset) === scope && asset.sku === sku && asset.id !== body.id)) fail('This SKU is already in use.')
+      catalogEntity(categories, body.category, 'Category', actor, scope)
       const { description } = body
       if (description !== undefined && (typeof description !== 'string' || description.trim().length > 300)) {
         fail('Enter an asset description of up to 300 characters.')
       }
       const fields = {
-        name: required(body.name, 'Product name'), sku, category: body.category,
+        name: required(body.name, 'Product name'), sku, category: body.category, inventoryScope: scope,
         ...(description === undefined ? {} : { description: description.trim() }),
         cost: number(body.cost, 'purchase price'), price: number(body.price, 'selling price'),
         discount: number(body.discount ?? 0, 'discount', { max: 100 }),
@@ -298,12 +340,12 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       return asset
     }
     case 'asset-delete': {
-      const asset = entity(assets, body.id, 'Asset')
+      const asset = catalogEntity(assets, body.id, 'Asset', actor)
       checkRevision(asset, body)
       return remove(asset)
     }
     case 'purchase': {
-      const asset = entity(assets, body.id, 'Asset')
+      const asset = catalogEntity(assets, body.id, 'Asset', actor, body.inventoryScope)
       const quantity = number(body.quantity, 'quantity', { min: 1, max: 1e6, integer: true })
       const unitCost = number(body.unitCost, 'unit cost')
       const date = recordDate(body.date)
@@ -314,33 +356,36 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       return asset
     }
     case 'category': {
+      const scope = catalogScope(categories, body, 'Category', actor)
       const name = required(body.name, 'Category name')
-      if (active(categories).some(category => category.name.toLowerCase() === name.toLowerCase() && category.id !== body.id)) fail('This category already exists.')
-      return saveRecord(categories, body, { name, description: String(body.description ?? '').trim().slice(0, 300) }, 'Category')
+      if (active(categories).some(category => inventoryScope(category) === scope && category.name.toLowerCase() === name.toLowerCase() && category.id !== body.id)) fail('This category already exists.')
+      return saveRecord(categories, body, { name, inventoryScope: scope, description: String(body.description ?? '').trim().slice(0, 300) }, 'Category')
     }
     case 'category-delete': {
-      const category = entity(categories, body.id, 'Category')
+      const category = catalogEntity(categories, body.id, 'Category', actor)
       checkRevision(category, body)
       const products = active(assets).filter(asset => asset.category === category.id)
       if (products.length) {
         if (!body.replacement || body.replacement === category.id) fail('Select a category to receive the products first.')
-        const replacement = entity(categories, body.replacement, 'Replacement category')
+        const replacement = catalogEntity(categories, body.replacement, 'Replacement category', actor, inventoryScope(category))
         for (const product of products) Object.assign(product, { category: replacement.id, revision: randomUUID() })
       }
       return remove(category)
     }
     case 'customer':
       return saveRecord(customers, body, {
+        inventoryScope: catalogScope(customers, body, 'Customer', actor),
         name: required(body.name, 'Customer name'), email: emailAddress(body.email, false), company: String(body.company ?? '').trim().slice(0, 120),
         ...(body.address !== undefined ? { address: String(body.address ?? '').trim().slice(0, 300) } : {})
       }, 'Customer')
     case 'customer-delete': {
-      const customer = entity(customers, body.id, 'Customer')
+      const customer = catalogEntity(customers, body.id, 'Customer', actor)
       checkRevision(customer, body)
       return remove(customer)
     }
     case 'invoice': {
-      const previous = body.id ? entity(invoices, body.id, 'Invoice') : null
+      const previous = body.id ? workspaceInvoice(state, body.id, actor) : null
+      const scope = previous ? inventoryScope(previous) : newInvoiceScope(actor)
       const type = body.type ?? documentType(previous)
       if (typeof type !== 'string' || !Object.hasOwn(documentTypes, type)) fail('Choose a document type.')
       const isSale = postsSale({ type })
@@ -350,9 +395,10 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
         if (type !== documentType(previous)) fail('Create a new document to use a different type.')
         if (previous.paid && previous.customer.id !== body.customerId) fail('Delete the recorded payments before changing the customer.', 409)
       }
-      if (type === 'receipt') return saveReceipt(state, body, previous)
+      if (type === 'receipt') return saveReceipt(state, body, previous, actor)
+      if (body.inventoryScope !== undefined && scope !== body.inventoryScope) fail('Choose products and customers from this invoice’s inventory.')
       const { id, name, email, company, address } = previous && previous.customer.id === body.customerId
-        ? previous.customer : entity(customers, body.customerId, 'Customer')
+        ? previous.customer : catalogEntity(customers, body.customerId, 'Customer', actor, scope)
       const date = recordDate(body.date)
       const dueDate = recordDate(body.dueDate)
       if (date > today()) fail('The invoice date cannot be in the future.')
@@ -380,7 +426,7 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
           usedSources.add(item.sourceIndex)
           asset = { ...historical, id: historical.assetId }
         } else {
-          asset = entity(assets, item.assetId, 'Asset')
+          asset = catalogEntity(assets, item.assetId, 'Asset', actor, scope)
         }
         const quantity = number(item.quantity, 'quantity', { min: 1, max: 1e6, integer: true })
         const discount = number(item.discount ?? (type === 'purchase-order' ? 0 : asset.discount), 'discount', { max: 100 })
@@ -396,11 +442,12 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       const total = totals?.total ?? tax.total
       const paid = previous?.paid ?? 0
       if (total < paid) fail('The new invoice total cannot be less than the amount already paid.')
-      const numberForInvoice = selectInvoiceNumber(state, previous, gst ? undefined : body.number, type)
+      const numberForInvoice = selectInvoiceNumber(state, previous, gst ? undefined : body.number, type, scope)
       const previousNumbers = [...new Set([...(previous?.previousNumbers || []), ...(previous && previous.number !== numberForInvoice ? [previous.number] : [])])]
       const invoice = {
         id: previous?.id || randomUUID(), type, number: numberForInvoice, customer: { id, name, email, company, ...(address !== undefined ? { address } : {}) }, date, dueDate,
         template: body.template, lines: totals?.items || lines, total, paid, revision: randomUUID(),
+        createdByRole: previous ? previous.createdByRole : actor.role, inventoryScope: scope,
         ...(previousNumbers.length ? { previousNumbers } : {}),
         ...(logo !== null ? { logo } : {}), ...(logoScale !== 100 ? { logoScale } : {}), ...(brandingMode ? { brandingMode } : {}),
         ...(headerName ? { headerName } : {}),
@@ -416,7 +463,7 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       return invoice
     }
     case 'invoice-delete': {
-      const invoice = entity(invoices, body.id, 'Invoice')
+      const invoice = workspaceInvoice(state, body.id, actor)
       checkRevision(invoice, body)
       requireInvoiceIdle(state, invoice)
       if (invoice.paid || active(payments).some(payment => payment.invoiceId === invoice.id)) fail('Delete this invoice’s payments before deleting the invoice.', 409)
@@ -424,10 +471,11 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
       return remove(invoice)
     }
     case 'payment': {
-      const invoice = entity(invoices, body.id, 'Invoice')
+      const invoice = workspaceInvoice(state, body.id, actor)
       if (!postsSale(invoice)) fail('Record payments against an invoice or bill.')
       const previous = body.paymentId ? entity(payments, body.paymentId, 'Payment') : null
       if (previous) {
+        if (previous.invoiceId !== invoice.id) workspaceInvoice(state, previous.invoiceId, actor)
         if (previous.invoiceId !== invoice.id) fail('This payment belongs to a different invoice.')
         checkRevision(previous, body)
       }
@@ -444,8 +492,8 @@ export function change(state, action, body, actor, { allowInvoiceUnitPrice = fal
     }
     case 'payment-delete': {
       const payment = entity(payments, body.id, 'Payment')
+      const invoice = workspaceInvoice(state, payment.invoiceId, actor)
       checkRevision(payment, body)
-      const invoice = entity(invoices, payment.invoiceId, 'Invoice')
       invoice.paid = round(invoice.paid - payment.amount)
       invoice.revision = randomUUID()
       const removed = remove(payment)

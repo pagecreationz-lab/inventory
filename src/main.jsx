@@ -1,10 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, Bell, Boxes, ChartNoAxesCombined, ChevronRight, CircleAlert, CircleHelp, CreditCard, Eye, EyeOff, FileText, LayoutDashboard, LogOut, Menu, Package, Paintbrush, Pencil, Search, ShieldCheck, Tags, Users, X } from 'lucide-react'
-import { Dashboard, WorkspacePage } from './pages'
+import { ActivityPage, Dashboard, WorkspacePage } from './pages'
 import { Dialog, SearchDialog } from './dialogs'
 import { defaultBrand, logoMime, readableAccent, visibleBrandName } from '../shared/branding'
-import { invoiceFilename } from '../shared/invoice'
+import { invoiceFilename, postsSale } from '../shared/invoice'
 import './style.css'
 
 const routes = [
@@ -14,7 +14,8 @@ const routes = [
   ['users', 'Users', Users],
   ['invoices', 'Invoices', FileText],
   ['collections', 'Invoice Collections', CreditCard],
-  ['reports', 'Reports', ChartNoAxesCombined]
+  ['reports', 'Reports', ChartNoAxesCombined],
+  ['activity', 'Activity logs', Activity]
 ]
 const currentRoute = () => routes.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'dashboard'
 const workspacePath = '/workspace'
@@ -50,7 +51,10 @@ function App() {
   const [panel, setPanel] = useState('')
   const [assetFilter, setAssetFilter] = useState('')
   const readSequence = useRef(0)
-  const [, routeLabel] = routes.find(([id]) => id === route)
+  const admin = data?.actor.role === 'Super admin'
+  const visibleRoutes = routes.filter(([id]) => id !== 'activity' || admin)
+  const activeRoute = route === 'activity' && !admin ? 'dashboard' : route
+  const [, routeLabel] = visibleRoutes.find(([id]) => id === activeRoute)
   const brand = data?.branding || config?.branding || defaultBrand
 
   useEffect(() => {
@@ -108,9 +112,15 @@ function App() {
 
   async function refresh() {
     const sequence = ++readSequence.current
-    const response = await request('/workspace', token)
+    let response
+    try { response = await request('/workspace', token) }
+    catch (err) {
+      if (sequence === readSequence.current && [401, 403].includes(err.status)) openLogin(err.message)
+      throw err
+    }
     const workspace = await response.json()
     if (sequence !== readSequence.current) return
+    if (data?.actor.role !== workspace.actor.role) setDialog(null)
     setData(workspace)
     setConfig(current => ({ ...current, branding: workspace.branding }))
   }
@@ -129,7 +139,7 @@ function App() {
       document.removeEventListener('visibilitychange', sync)
       readSequence.current++
     }
-  }, [screen, token])
+  }, [screen, token, data?.actor.role])
 
   useEffect(() => {
     const title = screen === 'login' ? 'Sign In' : brand.workspace
@@ -169,8 +179,16 @@ function App() {
     setPanel('')
     window.scrollTo(0, 0)
   }
-  const show = (type, item) => { setPanel(''); setDialog({ type, item }) }
+  const show = (type, item, inventoryScope) => { setPanel(''); setDialog({ type, item, inventoryScope }) }
   const close = () => setDialog(null)
+  function trackActivity(event, accessToken = token) {
+    return request('/activity/portal', accessToken, { method: 'POST', body: JSON.stringify({ event }) }).catch(() => {})
+  }
+  const loadActivity = useCallback(async page => {
+    const response = await request('/activity?page=' + page, token)
+    return response.json()
+  }, [token])
+
   async function signIn(values) {
     let accessToken
     if (auth) {
@@ -181,7 +199,9 @@ function App() {
       await request('/auth/login', null, { method: 'POST', body: JSON.stringify(values) })
     }
     try {
-      openWorkspace(await request('/workspace', accessToken).then(response => response.json()), accessToken)
+      const workspace = await request('/workspace', accessToken).then(response => response.json())
+      if (auth) await trackActivity('sign-in', accessToken)
+      openWorkspace(workspace, accessToken)
     } catch (err) {
       if (auth) await auth.auth.signOut({ scope: 'local' })
       throw err
@@ -191,6 +211,7 @@ function App() {
   async function signOut() {
     try {
       if (auth) {
+        await trackActivity('sign-out', token)
         const { error } = await auth.auth.signOut({ scope: 'local' })
         if (error) throw error
       } else await request('/auth/logout', null, { method: 'POST' })
@@ -201,16 +222,19 @@ function App() {
   async function updateProfile({ name, password, currentPassword }) {
     let actor
     if (auth) {
+      let accessToken = token
       if (password) {
         const { data: verified, error } = await auth.auth.signInWithPassword({ email: data.actor.email, password: currentPassword })
         if (error) throw error
-        setToken(verified.session.access_token)
+        accessToken = verified.session.access_token
+        setToken(accessToken)
       }
       const { data: updated, error } = await auth.auth.updateUser({
         data: { name }, ...(password ? { password, current_password: currentPassword } : {})
       })
       if (error) throw error
       actor = { ...data.actor, name: updated.user.user_metadata.name }
+      await trackActivity(password ? 'password-updated' : 'profile-updated', accessToken)
     } else {
       const response = await request('/profile', null, { method: 'POST', body: JSON.stringify({ name, password, currentPassword }) })
       actor = await response.json()
@@ -222,10 +246,25 @@ function App() {
 
   async function perform(action, values, success) {
     const response = await request('/actions/' + action, token, { method: 'POST', body: JSON.stringify(values) })
-    const message = typeof success === 'function' ? success(await response.json()) : success
+    const isInvoice = action === 'invoice'
+    const result = isInvoice || typeof success === 'function' ? await response.json() : null
+    const message = typeof success === 'function' ? success(result) : success
+    if (isInvoice) {
+      const list = postsSale(result) ? 'invoices' : 'documents'
+      setData(current => {
+        if (current?.actor.email !== data.actor.email || current.actor.role !== data.actor.role) return current
+        const records = current[list] ?? []
+        return {
+          ...current,
+          [list]: records.some(record => record.id === result.id)
+            ? records.map(record => record.id === result.id ? result : record)
+            : [result, ...records]
+        }
+      })
+    }
     close()
     setNotice(message)
-    await refresh().catch(err => setNotice('Saved. Refresh to reload the workspace. ' + err.message))
+    void refresh().catch(err => setNotice('Saved. Refresh to reload the workspace. ' + err.message))
   }
 
   async function pdf(invoice) {
@@ -260,9 +299,9 @@ function App() {
       <div className="workspace-switch"><div className="workspace-icon"><Boxes size={18} /></div><div><strong>{brand.workspace}</strong><small>{data.actor.role}</small></div></div>
       <nav aria-label="Main navigation">
         <div className="nav-label">WORKSPACE</div>
-        {routes.map(([id, label, Icon], index) => <React.Fragment key={id}>
+        {visibleRoutes.map(([id, label, Icon], index) => <React.Fragment key={id}>
           {index === 4 && <div className="nav-label finance-label">FINANCE</div>}
-          <a className={'nav-item' + (route === id ? ' active' : '')} href={'#' + id} aria-current={route === id ? 'page' : undefined} onClick={event => { event.preventDefault(); navigate(id) }}><Icon size={18} /><span>{label}</span>{route === id && <span className="nav-marker" />}</a>
+          <a className={'nav-item' + (activeRoute === id ? ' active' : '')} href={'#' + id} aria-current={activeRoute === id ? 'page' : undefined} onClick={event => { event.preventDefault(); navigate(id) }}><Icon size={18} /><span>{label}</span>{activeRoute === id && <span className="nav-marker" />}</a>
         </React.Fragment>)}
       </nav>
       <div className="sidebar-bottom">
@@ -286,12 +325,13 @@ function App() {
         </div>
       </header>
       <main>
-        {route === 'dashboard' ? <Dashboard data={data} navigate={navigate} show={show} /> :
-          <WorkspacePage key={route} route={route} data={data} filter={assetFilter} show={show} />}
+        {activeRoute === 'dashboard' ? <Dashboard data={data} navigate={navigate} show={show} />
+          : activeRoute === 'activity' ? <ActivityPage load={loadActivity} />
+          : <WorkspacePage key={activeRoute} route={activeRoute} data={data} filter={assetFilter} show={show} trackActivity={trackActivity} />}
         <footer>{visibleBrandName(brand.name) && <span>{brand.name}</span>}<span><i /> {brand.workspace}</span></footer>
       </main>
     </div>
-    {dialog?.type === 'search' ? <SearchDialog data={data} routes={routes} close={close} navigate={navigate} show={show} /> : dialog &&
+    {dialog?.type === 'search' ? <SearchDialog data={data} routes={visibleRoutes} close={close} navigate={navigate} show={show} /> : dialog &&
       <Dialog key={dialog.type + (dialog.item?.id || '')} dialog={dialog} data={data} close={close} show={show} perform={perform} updateProfile={updateProfile} prepareLogo={prepareLogo} pdf={pdf} email={email} emailConfigured={config.emailConfigured} />}
     {notice && <div className="toast" role="status"><Activity size={18} />{notice}<button className="icon-button" onClick={() => setNotice('')} aria-label="Dismiss message"><X size={16} /></button></div>}
   </div>

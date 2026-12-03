@@ -85,6 +85,12 @@ To replace a manager’s password, select **Users → Manager portal → Edit ro
 
 To revoke staff access, use **Delete** beside the account in its role list. Assign a new role to the existing sign-in account to restore access.
 
+Documents created by a manager are visible to both roles. Documents created by a super admin and older documents without a recorded creator are visible to super admins only. Linked collections, reports, search, and document downloads use the same visibility.
+
+Super admins have separate tabs for private products, categories, and customer contacts. New invoices made or imported by super admins use that private stock and those private contacts. The shared inventory keeps existing records, and existing invoices continue to use their original inventory. Private and shared inventories have separate invoice number sequences.
+
+Super admins can open **Activity logs** from the sidebar. The log starts when this feature is installed and records portal account activity, record changes, imports, report exports, and document downloads and email activity.
+
 Admins and managers can edit or delete assets, categories, customer contacts, invoices, and payments. A category with active assets requires a replacement category. Invoice changes adjust stock, and deleting an invoice returns its items to stock. Delete any linked payments first. Each save immediately persists to Supabase when connected, or to the local workspace file in local mode. Open workspaces refresh when focused and while visible.
 
 ## GST Tax Invoice

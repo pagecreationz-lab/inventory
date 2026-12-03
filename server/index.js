@@ -4,11 +4,13 @@ import nodemailer from 'nodemailer'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { active, change, fail, staffFields, status } from './model.js'
+import { active, canViewInvoice, change, fail, staffFields, status, workspaceInvoice } from './model.js'
+import { recordActivity, recordChange } from './activity.js'
 import { importCsv } from './imports.js'
 import { supabase, readState, mutate } from './store.js'
 import { invoicePdf } from './pdf.js'
 import { documentStyle, invoiceFilename, postsSale } from '../shared/invoice.js'
+import { inventoryScope, sharedInventory } from '../shared/inventory.js'
 import { staffRole } from '../shared/staff.js'
 import { brandFor, logoError, prepareLogo } from './branding.js'
 import { createLocalManager, localAccounts, localSignIn, localSignOut, localUpdateProfile, resetLocalManagerPassword, sessionActor, workspaceRoles } from './local-auth.js'
@@ -53,13 +55,18 @@ function protectedStaff(email, accounts = []) {
     accounts.some(account => account.email === email && account.role === 'Super admin')
 }
 
+async function recordAccountActivity(actor, action, target) {
+  try { await mutate(state => recordActivity(state, actor, action, target)) }
+  catch { console.error('Could not record account activity.') }
+}
+
 if (!supabase) {
-  app.post('/api/auth/login', async (req, res) => localSignIn(req, res, (await readState()).state, getRole))
-  app.post('/api/auth/logout', localSignOut)
+  app.post('/api/auth/login', async (req, res) => localSignIn(req, res, (await readState()).state, getRole, recordAccountActivity))
+  app.post('/api/auth/logout', (req, res) => localSignOut(req, res, recordAccountActivity))
 }
 
 app.use('/api', async (req, res, next) => {
-  const { state } = await readState()
+  let snapshot
   let actor
   if (!supabase) {
     actor = sessionActor(req)
@@ -68,35 +75,31 @@ app.use('/api', async (req, res, next) => {
     const account = req.accounts.find(record => record.email === actor.email)
     if (!account) fail('Sign in to access the workspace.', 401)
     actor = { ...actor, name: account.name }
+    snapshot = await readState()
   } else {
     const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
     if (!token) fail('Sign in to access the workspace.', 401)
-    const { data, error } = await supabase.auth.getUser(token)
+    const [workspace, { data, error }] = await Promise.all([readState(), supabase.auth.getUser(token)])
     if (error || !data.user?.email || !data.user.email_confirmed_at) fail('Sign in with a verified account.', 401)
     const email = data.user.email.toLowerCase()
     actor = { email, name: data.user.user_metadata?.name || email.split('@')[0] }
+    snapshot = workspace
   }
-  const role = getRole(state, actor.email, req.accounts)
+  const role = getRole(snapshot.state, actor.email, req.accounts)
   if (!workspaceRoles.includes(role)) fail('This account has no workspace access.', 403)
   req.actor = { ...actor, role }
+  req.workspaceSnapshot = snapshot
   next()
 })
 
-if (!supabase) app.post('/api/profile', localUpdateProfile)
+if (!supabase) app.post('/api/profile', (req, res) => localUpdateProfile(req, res, recordAccountActivity))
 
 function authorize(req, state) {
   if (getRole(state, req.actor.email, req.accounts) !== req.actor.role) fail('Your workspace access changed. Refresh and sign in again.', 403)
 }
 
-function invoiceById(state, id) {
-  const invoice = state.invoices.find(item => item.id === id && !item.deletedAt)
-  if (!invoice) fail('Invoice was not found.', 404)
-  return invoice
-}
-
-app.get('/api/workspace', async (req, res) => {
-  const { state } = await readState()
-  authorize(req, state)
+app.get('/api/workspace', (req, res) => {
+  const { state } = req.workspaceSnapshot
   const configuredAdmin = process.env.ADMIN_EMAIL?.trim().toLowerCase()
   const staff = req.actor.role === 'Super admin' ? [
     ...active(state.staff).filter(member => member.email !== configuredAdmin),
@@ -105,16 +108,53 @@ app.get('/api/workspace', async (req, res) => {
     ...(configuredAdmin ? [{ id: configuredAdmin, email: configuredAdmin, role: 'Super admin', protected: true }] : [])
   ] : []
   const assetById = new Map(state.assets.map(asset => [asset.id, asset]))
-  const invoiceNumberById = new Map(state.invoices.map(invoice => [invoice.id, invoice.number]))
-  const salesIds = new Set(state.invoices.filter(postsSale).map(invoice => invoice.id))
-  const documents = active(state.invoices).map(invoice => ({ ...invoice, status: status(invoice) }))
+  const canViewCatalogRecord = record => req.actor.role === 'Super admin' || inventoryScope(record) === sharedInventory
+  const invoiceById = new Map(state.invoices.map(invoice => [invoice.id, invoice]))
+  const visibleInvoices = state.invoices.filter(invoice => canViewInvoice(invoice, req.actor, id => invoiceById.get(id)))
+  const visibleIds = new Set(visibleInvoices.map(invoice => invoice.id))
+  const salesIds = new Set(visibleInvoices.filter(postsSale).map(invoice => invoice.id))
+  const documents = active(visibleInvoices).map(invoice => ({ ...invoice, status: status(invoice) }))
+  const issuedPayments = new Set(active(state.invoices).flatMap(invoice => invoice.receipt ? [invoice.receipt.paymentId] : []))
   res.json({
-    ...state, branding: brandFor(state), staff, actor: req.actor,
-    assets: active(state.assets), categories: active(state.categories), customers: active(state.customers),
-    invoices: documents.filter(postsSale), documents: documents.filter(document => !postsSale(document)), payments: active(state.payments),
-    movements: state.movements.map(item => ({ ...item, assetName: assetById.get(item.assetId)?.name, invoiceNumber: invoiceNumberById.get(item.invoiceId) })),
-    emails: state.emails.filter(item => salesIds.has(item.invoiceId)).map(item => ({ ...item, invoiceNumber: item.invoiceNumber ?? invoiceNumberById.get(item.invoiceId) }))
+    branding: brandFor(state), staff, actor: req.actor,
+    assets: active(state.assets).filter(canViewCatalogRecord),
+    categories: active(state.categories).filter(canViewCatalogRecord),
+    customers: active(state.customers).filter(canViewCatalogRecord),
+    invoices: documents.filter(postsSale), documents: documents.filter(document => !postsSale(document)),
+    payments: active(state.payments).filter(item => salesIds.has(item.invoiceId)).map(item => ({ ...item, receiptIssued: issuedPayments.has(item.id) })),
+    movements: state.movements.filter(item => canViewCatalogRecord(assetById.get(item.assetId)) && (!item.invoiceId || visibleIds.has(item.invoiceId)))
+      .map(item => ({ ...item, inventoryScope: inventoryScope(assetById.get(item.assetId)), assetName: assetById.get(item.assetId)?.name, invoiceNumber: invoiceById.get(item.invoiceId)?.number })),
+    emails: state.emails.filter(item => salesIds.has(item.invoiceId)).map(item => ({ ...item, invoiceNumber: item.invoiceNumber ?? invoiceById.get(item.invoiceId)?.number }))
   })
+})
+
+app.get('/api/activity', async (req, res) => {
+  if (req.actor.role !== 'Super admin') fail('This action requires a super admin.', 403)
+  const { state } = await readState()
+  authorize(req, state)
+  const page = Number(req.query.page ?? 1)
+  if (!Number.isSafeInteger(page) || page < 1) fail('Choose a valid activity page.')
+  const events = state.activity ?? []
+  const start = (page - 1) * 50
+  res.json({ events: events.slice(start, start + 50), hasMore: start + 50 < events.length })
+})
+
+const portalEvents = {
+  'sign-in': 'Signed in',
+  'sign-out': 'Requested sign-out',
+  'profile-updated': 'Updated profile',
+  'password-updated': 'Updated profile and password',
+  'report-exported': 'Exported sales report'
+}
+
+app.post('/api/activity/portal', async (req, res) => {
+  const event = req.body?.event
+  if (typeof event !== 'string' || !Object.hasOwn(portalEvents, event) || (!supabase && event !== 'report-exported')) fail('Unknown activity event.')
+  await mutate(state => {
+    authorize(req, state)
+    recordActivity(state, req.actor, portalEvents[event])
+  })
+  res.status(204).end()
 })
 
 app.post('/api/logo-preview', async (req, res) => {
@@ -163,7 +203,9 @@ async function saveStaff(req) {
   const saveRole = () => mutate(state => {
     const previousRole = verifyRoleChange(state)
     const revision = id && Object.hasOwn(req.body, 'revision') ? { revision: req.body.revision } : {}
-    return change(state, 'staff', { ...fields, previousRole, ...revision }, req.actor)
+    const member = change(state, 'staff', { ...fields, previousRole, ...revision }, req.actor)
+    recordActivity(state, req.actor, password ? 'Created manager login' : 'Saved staff role', email)
+    return member
   })
   if (password === '') return saveRole()
   if (role !== 'Manager') fail('Set an initial password only for a new manager.')
@@ -196,7 +238,9 @@ async function deleteStaff(req) {
     authorize(req, state)
     const role = getRole(state, email, req.accounts)
     if (!role) fail('This workspace role was not found.', 404)
-    return change(state, 'staff-delete', { ...req.body, email, role }, req.actor)
+    const result = change(state, 'staff-delete', { ...req.body, email, role }, req.actor)
+    recordActivity(state, req.actor, 'Removed staff access', email)
+    return result
   })
 }
 
@@ -231,6 +275,7 @@ async function resetManagerPassword(req) {
     if (error?.code === 'weak_password') fail('Choose a password that meets the Supabase password requirements.')
     if (error) fail('Supabase could not reset this manager’s password.', 502)
   }
+  await recordAccountActivity(req.actor, 'Reset manager password', email)
   return { ok: true }
 }
 
@@ -245,32 +290,41 @@ app.post('/api/actions/:action', async (req, res) => {
     if (!logo) fail(logoError)
     req.body.logo = logo
   }
+  const action = req.params.action
   const result = await mutate(state => {
     authorize(req, state)
-    if (req.params.action === 'import') return importCsv(state, req.body, req.actor)
-    return change(state, req.params.action, req.body, req.actor)
-  })
-  res.json(result)
+    const result = action === 'import' ? importCsv(state, req.body, req.actor) : change(state, action, req.body, req.actor)
+    recordChange(state, req.actor, action, req.body, result)
+    return result
+  }, action === 'invoice' ? req.workspaceSnapshot : undefined)
+  res.json(action === 'invoice' ? { ...result, status: status(result) } : result)
 })
 
 app.get('/api/invoices/:id/pdf', async (req, res) => {
   const { state } = await readState()
   authorize(req, state)
-  const invoice = invoiceById(state, req.params.id)
-  res.attachment(invoiceFilename(invoice.number)).send(await invoicePdf(invoice, brandFor(state)))
+  const invoice = workspaceInvoice(state, req.params.id, req.actor)
+  const pdf = await invoicePdf(invoice, brandFor(state))
+  await mutate(current => {
+    authorize(req, current)
+    workspaceInvoice(current, invoice.id, req.actor)
+    recordActivity(current, req.actor, 'Downloaded ' + documentStyle(invoice).label.toLowerCase() + ' PDF', invoice.number)
+  })
+  res.attachment(invoiceFilename(invoice.number)).send(pdf)
 })
 
 app.post('/api/invoices/:id/email', async (req, res) => {
-  if (!smtp || !supabase) fail('Live email requires an SMTP provider and a connected Supabase workspace.', 503)
   const id = randomUUID()
   const { invoice, recipient, branding } = await mutate(state => {
     authorize(req, state)
-    const invoice = invoiceById(state, req.params.id)
+    const invoice = workspaceInvoice(state, req.params.id, req.actor)
+    if (!smtp || !supabase) fail('Live email requires an SMTP provider and a connected Supabase workspace.', 503)
     const recipient = state.customers.find(customer => customer.id === invoice.customer.id && !customer.deletedAt)?.email
     if (!recipient) fail('Add an email address to the customer record first.')
     const recent = state.emails.find(email => email.invoiceId === invoice.id && email.invoiceRevision === invoice.revision && Date.now() - Date.parse(email.at) < 120000 && ['Sending', 'Sent'].includes(email.status))
     if (recent) fail('An email for this invoice was requested recently.', 409)
     state.emails.unshift({ id, invoiceId: invoice.id, invoiceNumber: invoice.number, invoiceRevision: invoice.revision, recipient, at: new Date().toISOString(), status: 'Sending' })
+    recordActivity(state, req.actor, 'Requested document email', invoice.number)
     return { invoice, recipient, branding: brandFor(state) }
   })
   let message
@@ -287,7 +341,10 @@ app.post('/api/invoices/:id/email', async (req, res) => {
     if (!message.accepted?.length) throw new Error('SMTP rejected the recipient')
   } catch (error) {
     console.error('Invoice email error:', error.code || error.message)
-    await mutate(state => { state.emails.find(email => email.id === id).status = 'Failed' })
+    await mutate(state => {
+      state.emails.find(email => email.id === id).status = 'Failed'
+      recordActivity(state, req.actor, 'Document email failed', invoice.number)
+    })
     fail('The email provider could not send this invoice.', 502)
   }
   await mutate(state => {
@@ -295,6 +352,7 @@ app.post('/api/invoices/:id/email', async (req, res) => {
     Object.assign(entry, { status: 'Sent', messageId: message.messageId })
     const current = state.invoices.find(item => item.id === invoice.id && !item.deletedAt)
     if (current && current.revision === invoice.revision) current.sentAt = entry.at
+    recordActivity(state, req.actor, 'Sent document email', invoice.number)
   })
   res.json({ ok: true })
 })

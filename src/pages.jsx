@@ -1,6 +1,7 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { ArrowDownToLine, Box, Boxes, CircleAlert, ClipboardList, CreditCard, FileText, Laptop, Layers3, Monitor, MoreHorizontal, Package, Pencil, Plus, Search, Tag, Trash2, TrendingUp, Upload, Wallet } from 'lucide-react'
 import { documentStyle, documentType, documentTypes } from '../shared/invoice'
+import { adminInventory, inventoryScope, sharedInventory } from '../shared/inventory'
 import { staffRole } from '../shared/staff'
 
 export const money = (value, options = {}) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0, ...options }).format(value)
@@ -54,7 +55,9 @@ function Metric({ icon: Icon, color, title, value, note }) {
 }
 
 export function Dashboard({ data, navigate, show }) {
-  const { assets, categories, invoices } = data
+  const { invoices } = data
+  const assets = data.assets.filter(asset => inventoryScope(asset) === sharedInventory)
+  const categories = data.categories.filter(category => inventoryScope(category) === sharedInventory)
   const low = assets.filter(asset => asset.stock <= asset.threshold).length
   const units = assets.reduce((sum, asset) => sum + asset.stock, 0)
   const value = assets.reduce((sum, asset) => sum + asset.cost * asset.stock, 0)
@@ -173,8 +176,8 @@ function Tabs({ options, active, onChange }) {
   return <div className="tabs" aria-label="Views">{options.map(option => <button key={option} aria-pressed={active === option} className={active === option ? 'selected' : ''} onClick={() => onChange(option)}>{option}</button>)}</div>
 }
 
-function ImportButton({ kind, show }) {
-  return <Button onClick={() => show('import', { kind })}><Upload size={17} /> Import CSV</Button>
+function ImportButton({ kind, show, scope }) {
+  return <Button onClick={() => show('import', { kind }, scope)}><Upload size={17} /> Import CSV</Button>
 }
 
 function StaffList({ role, staff, actor, show }) {
@@ -200,27 +203,33 @@ function StaffList({ role, staff, actor, show }) {
   return <section className="card"><CardTop title={title} /><Table label={title} columns={['Email', 'Role', 'Status', '']} empty={role === 'Manager' ? 'No managers found.' : 'No super admins found.'} rows={rows} /></section>
 }
 
-export function WorkspacePage({ route, data, filter, show }) {
+export function WorkspacePage({ route, data, filter, show, trackActivity }) {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [stock, setStock] = useState(filter)
-  const [tab, setTab] = useState({ assets: 'Products', users: 'Customers', collections: 'Receivables' }[route] || '')
+  const [tab, setTab] = useState({ assets: 'Products', categories: 'Categories', users: 'Customers', collections: 'Receivables' }[route] || '')
   const [invoiceState, setInvoiceState] = useState('')
   const [typeFilter, setTypeFilter] = useState('')
-  const { assets, categories, customers, invoices, staff, actor, payments, emails } = data
+  const { invoices, staff, actor, payments, emails } = data
   const admin = actor.role === 'Super admin'
+  const scope = admin && ['Super admin Products', 'Super admin Stock movements', 'Super admin Categories', 'Super admin Users'].includes(tab)
+    ? adminInventory : sharedInventory
+  const assets = data.assets.filter(record => inventoryScope(record) === scope)
+  const categories = data.categories.filter(record => inventoryScope(record) === scope)
+  const customers = data.customers.filter(record => inventoryScope(record) === scope)
   if (route === 'assets') {
     const filtered = assets.filter(asset => includes(query, asset.name, asset.sku) && (!category || category === asset.category) && (!stock || (stock === 'alerts' ? asset.stock <= asset.threshold : stockStatus(asset) === stock)))
-    return <><PageHead title="Assets" description="Manage stock, purchase costs, selling prices, discounts and margins."><ImportButton kind="asset" show={show} /><Button onClick={() => show('purchase')}><ClipboardList size={17} /> Record purchase</Button><Button variant="primary" onClick={() => show('asset')}><Plus size={18} /> Add asset</Button></PageHead>
-      <Tabs options={['Products', 'Stock movements']} active={tab} onChange={setTab} />
-      <section className="card table-card">{tab === 'Products' ? <>
+    return <><PageHead title="Assets" description="Manage stock, purchase costs, selling prices, discounts and margins."><ImportButton kind="asset" show={show} scope={scope} /><Button onClick={() => show('purchase', undefined, scope)}><ClipboardList size={17} /> Record purchase</Button><Button variant="primary" onClick={() => show('asset', undefined, scope)}><Plus size={18} /> Add asset</Button></PageHead>
+      <Tabs options={['Products', 'Stock movements', ...(admin ? ['Super admin Products', 'Super admin Stock movements'] : [])]} active={tab} onChange={next => { setCategory(''); setTab(next) }} />
+      <section className="card table-card">{!tab.endsWith('movements') ? <>
         <div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search products or SKU" /><select aria-label="Category" value={category} onChange={event => setCategory(event.target.value)}><option value="">All categories</option>{categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select><select aria-label="Stock status" value={stock} onChange={event => setStock(event.target.value)}><option value="">All stock statuses</option><option value="alerts">Stock alerts</option>{['In stock', 'Low stock', 'Out of stock'].map(item => <option key={item}>{item}</option>)}</select><span className="filter-count">{filtered.length} products</span></div>
         <AssetTable data={data} assets={filtered} show={show} /></> :
-        <><CardTop title="Stock movements" subtitle="Purchase receipts, sales, and invoice reversals" /><Table columns={['Date', 'Product', 'Type', 'Quantity', 'Unit cost', 'Invoice']} rows={sorted(data.movements).map(item => ({ id: item.id, cells: [dateLabel(item.date), item.assetName || '—', item.type, (item.type === 'Sale' ? '−' : '+') + item.quantity, money(item.unitCost), item.invoiceNumber || '—'] }))} /></>}
+        <><CardTop title="Stock movements" subtitle="Purchase receipts, sales, and invoice reversals" /><Table columns={['Date', 'Product', 'Type', 'Quantity', 'Unit cost', 'Invoice']} rows={sorted(data.movements.filter(item => inventoryScope(item) === scope)).map(item => ({ id: item.id, cells: [dateLabel(item.date), item.assetName || '—', item.type, (item.type === 'Sale' ? '−' : '+') + item.quantity, money(item.unitCost), item.invoiceNumber || '—'] }))} /></>}
       </section></>
   }
 
-  if (route === 'categories') return <><PageHead title="Categories" description="Organize products and see stock levels by category."><ImportButton kind="category" show={show} /><Button variant="primary" onClick={() => show('category')}><Plus size={18} /> Add category</Button></PageHead>
+  if (route === 'categories') return <><PageHead title="Categories" description="Organize products and see stock levels by category."><ImportButton kind="category" show={show} scope={scope} /><Button variant="primary" onClick={() => show('category', undefined, scope)}><Plus size={18} /> Add category</Button></PageHead>
+    {admin && <Tabs options={['Categories', 'Super admin Categories']} active={tab} onChange={setTab} />}
     {!categories.length ? <section className="card empty-state"><Tag size={25} /><strong>Add a category to organize your assets.</strong></section> : <div className="category-cards">{categories.map(item => {
       const products = assets.filter(asset => asset.category === item.id)
       return <article className="card category-card" key={item.id}><div><ProductIcon category={item.id} /><RecordActions kind="category" item={item} show={show} /></div><h2>{item.name}</h2><p>{item.description || 'No description'}</p><div className="category-totals"><span><strong>{products.length}</strong> products</span><span><strong>{products.reduce((sum, asset) => sum + asset.stock, 0)}</strong> units</span></div></article>
@@ -228,11 +237,12 @@ export function WorkspacePage({ route, data, filter, show }) {
 
   if (route === 'users') {
     const selectedRole = tab === 'Manager portal' ? 'Manager' : tab === 'Super admin' && admin ? 'Super admin' : null
+    const customerTab = tab === 'Customers' || (admin && tab === 'Super admin Users')
     return <><PageHead title="Users" description="Manage customer contacts and workspace access.">
-    {tab === 'Customers' && <><ImportButton kind="customer" show={show} /><Button variant="primary" onClick={() => show('customer')}><Plus size={18} /> Add customer</Button></>}
+    {customerTab && <><ImportButton kind="customer" show={show} scope={scope} /><Button variant="primary" onClick={() => show('customer', undefined, scope)}><Plus size={18} /> Add customer</Button></>}
     {selectedRole && admin && <Button variant="primary" onClick={() => show('staff', { role: selectedRole })}><Plus size={18} /> Add role</Button>}
-  </PageHead><Tabs options={['Customers', 'Manager portal', ...(admin ? ['Super admin'] : [])]} active={tab} onChange={setTab} />
-    {tab === 'Customers' && <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search customers" /></div><Table columns={['Customer', 'Company', 'Email', 'Address', 'Invoices', 'Outstanding', '']} rows={customers.filter(customer => includes(query, customer.name, customer.company, customer.email, customer.address)).map(customer => {
+  </PageHead><Tabs options={['Customers', ...(admin ? ['Super admin Users'] : []), 'Manager portal', ...(admin ? ['Super admin'] : [])]} active={tab} onChange={setTab} />
+    {customerTab && <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search customers" /></div><Table columns={['Customer', 'Company', 'Email', 'Address', 'Invoices', 'Outstanding', '']} rows={customers.filter(customer => includes(query, customer.name, customer.company, customer.email, customer.address)).map(customer => {
       const related = invoices.filter(invoice => invoice.customer.id === customer.id)
       return { id: customer.id, cells: [<button className="text-button customer-cell" onClick={() => show('customer', customer)}><span className="avatar">{initials(customer.name)}</span><strong>{customer.name}</strong></button>, customer.company || '—', customer.email || '—', <span className="contact-address">{customer.address || '—'}</span>, related.length, money(related.reduce((sum, invoice) => sum + gap(invoice), 0)), <RecordActions kind="customer" item={customer} show={show} />] }
     })} /></section>}
@@ -244,7 +254,7 @@ export function WorkspacePage({ route, data, filter, show }) {
     const filtered = sorted([...invoices, ...(data.documents || [])]).filter(invoice => includes(query, invoice.number, invoice.customer.name, invoice.customer.company) && (!invoiceState || invoiceState === invoice.status) && (!typeFilter || typeFilter === documentType(invoice)))
     return <><PageHead title="Invoices" description="Create invoices, estimates, quotes, bills, receipts and purchase orders."><ImportButton kind="invoice" show={show} /><Button variant="primary" onClick={() => show('invoice')}><Plus size={18} /> New Invoice</Button></PageHead>
       <section className="card"><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search documents or contacts" /><select aria-label="Filter document type" value={typeFilter} onChange={event => setTypeFilter(event.target.value)}><option value="">All document types</option>{Object.entries(documentTypes).map(([id, type]) => <option key={id} value={id}>{type.label}</option>)}</select><select aria-label="Document status" value={invoiceState} onChange={event => setInvoiceState(event.target.value)}><option value="">All statuses</option>{['Unsent', 'Sent', 'Issued', 'Partial', 'Overdue', 'Paid'].map(item => <option key={item}>{item}</option>)}</select></div>
-        <InvoiceTable invoices={filtered} show={show} />
+        <InvoiceTable invoices={filtered} show={show} admin={admin} />
       </section></>
   }
 
@@ -253,7 +263,7 @@ export function WorkspacePage({ route, data, filter, show }) {
     return <><PageHead title="Invoice Collections" description="Email invoices, record payments and reconcile customer balances." />
       <div className="metric-grid three"><Metric icon={CreditCard} color="sage" title="Total collected" value={money(payments.reduce((sum, item) => sum + item.amount, 0))} note={payments.length + ' recorded payments'} /><Metric icon={Wallet} color="blue" title="Outstanding" value={money(invoices.reduce((sum, item) => sum + gap(item), 0))} note="Open invoice balances" /><Metric icon={CircleAlert} color="amber" title="Overdue" value={money(overdue.reduce((sum, item) => sum + gap(item), 0))} note={overdue.length + ' past due invoices'} /></div>
       <Tabs options={['Receivables', 'Payment history', 'Email history']} active={tab} onChange={setTab} />
-      <section className="card">{tab === 'Receivables' && <><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search invoices or customers" /></div><InvoiceTable show={show} collections customers={customers} invoices={sorted(invoices).filter(invoice => includes(query, invoice.number, invoice.customer.name, invoice.customer.company, customers.find(customer => customer.id === invoice.customer.id)?.email))} /></>}
+      <section className="card">{tab === 'Receivables' && <><div className="filters"><FilterSearch query={query} setQuery={setQuery} placeholder="Search invoices or customers" /></div><InvoiceTable show={show} collections admin={admin} customers={data.customers} invoices={sorted(invoices).filter(invoice => includes(query, invoice.number, invoice.customer.name, invoice.customer.company, data.customers.find(customer => customer.id === invoice.customer.id)?.email))} /></>}
         {tab === 'Payment history' && <Table label="Payment history" columns={['Date', 'Invoice', 'Customer', 'Method', 'Amount', '']} rows={sorted(payments).map(item => {
           const invoice = invoices.find(invoice => invoice.id === item.invoiceId)
           return { id: item.id, cells: [dateLabel(item.date), invoice ? <button className="link-button" onClick={() => show('invoiceInfo', invoice)}>{invoice.number}</button> : '—', invoice?.customer.name || '—', item.method, money(item.amount), invoice && <RecordActions kind="payment" item={item} show={show} />] }
@@ -264,15 +274,52 @@ export function WorkspacePage({ route, data, filter, show }) {
         })} />}
       </section></>
   }
-  return <Reports data={data} show={show} />
+  return <Reports data={data} trackActivity={trackActivity} />
+}
+
+const activityTimestamp = new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Kolkata'
+})
+
+export function ActivityPage({ load }) {
+  const [page, setPage] = useState(1)
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  const [reload, setReload] = useState(0)
+  useEffect(() => {
+    let active = true
+    setResult(null)
+    setError('')
+    load(page).then(data => { if (active) setResult(data) })
+      .catch(err => { if (active) setError(err.message) })
+    return () => { active = false }
+  }, [load, page, reload])
+  return <>
+    <PageHead title="Activity logs" description="Review staff activity and workspace changes.">
+      <Button onClick={() => { setPage(1); setReload(value => value + 1) }}>Refresh</Button>
+    </PageHead>
+    <section className="card">
+      {error ? <p className="filters error" role="alert">{error}</p> : result ? <>
+        <Table label="Activity logs" columns={['Time (IST)', 'Account', 'Role', 'Activity', 'Record']}
+          empty="No activity has been recorded." rows={result.events.map(event => ({
+            id: event.id, cells: [activityTimestamp.format(new Date(event.at)), event.email, event.role, event.action, event.target || '—']
+          }))} />
+        {(page > 1 || result.hasMore) && <div className="filters">
+          {page > 1 && <Button onClick={() => setPage(page - 1)}>Previous</Button>}
+          <span>Page {page}</span>
+          {result.hasMore && <Button onClick={() => setPage(page + 1)}>Next</Button>}
+        </div>}
+      </> : <p className="filters" role="status">Loading activity…</p>}
+    </section>
+  </>
 }
 
 const sorted = items => [...items].sort((a, b) => b.date.localeCompare(a.date))
 
-function InvoiceTable({ invoices, show, collections, customers }) {
+function InvoiceTable({ invoices, show, collections, customers, admin }) {
   return <Table label={collections ? 'Receivables' : 'Documents'} columns={[collections ? 'Invoice or bill' : 'Document', 'Type', collections ? 'Customer' : 'Contact', collections ? 'Due date' : 'Issued', ...(collections ? [] : ['Template']), 'Total', ...(collections ? ['Balance'] : []), 'Status', '']} rows={invoices.map(invoice => ({
     id: invoice.id, cells: [
-      <button className="link-button" onClick={() => show('invoiceInfo', invoice)}>{invoice.number}</button>,
+      <div className="stack"><button className="link-button" onClick={() => show('invoiceInfo', invoice)}>{invoice.number}</button>{admin && invoice.createdByRole !== 'Manager' && <small>Super admin only</small>}</div>,
       documentStyle(invoice).label,
       <div className="stack"><strong>{invoice.customer.company || invoice.customer.name}</strong><small>{collections ? customers.find(customer => customer.id === invoice.customer.id)?.email || 'No email' : invoice.customer.name}</small></div>,
       dateLabel(collections ? invoice.dueDate : invoice.date), ...(collections ? [] : [invoice.template]), money(invoice.total), ...(collections ? [money(gap(invoice))] : []), <Badge text={invoice.status} />,
@@ -281,7 +328,7 @@ function InvoiceTable({ invoices, show, collections, customers }) {
   }))} />
 }
 
-function Reports({ data, show }) {
+function Reports({ data, trackActivity }) {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const invalid = Boolean(from && to && from > to)
@@ -301,6 +348,7 @@ function Reports({ data, show }) {
     const filename = data.branding.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
     Object.assign(document.createElement('a'), { href: url, download: (filename ? filename + '-' : '') + 'sales.csv' }).click()
     setTimeout(() => URL.revokeObjectURL(url), 2000)
+    trackActivity('report-exported')
   }
   return <><PageHead title="Reports" description="Review sales, gross profit, purchase spend and cash collected."><button className="button primary" onClick={exportReport} disabled={invalid}><ArrowDownToLine size={17} /> Export sales CSV</button></PageHead>
     <div className="report-filters"><label>From<input type="date" value={from} onChange={event => setFrom(event.target.value)} /></label><label>To<input type="date" value={to} onChange={event => setTo(event.target.value)} /></label>{(from || to) && <Button onClick={() => { setFrom(''); setTo('') }}>Clear dates</Button>}{invalid && <span className="error" role="alert">End date must be on or after start date.</span>}</div>

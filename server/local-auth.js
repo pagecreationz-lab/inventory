@@ -103,7 +103,7 @@ function countAttempt(key) {
   period.count++
 }
 
-export async function localSignIn(req, res, state, resolveRole) {
+export async function localSignIn(req, res, state, resolveRole, recordActivity) {
   checkOrigin(req)
   const { email, password } = req.body ?? {}
   if (typeof email !== 'string' || email.length > 254 || typeof password !== 'string' || password.length > 256) fail('Enter a valid email and password.', 400)
@@ -125,11 +125,12 @@ export async function localSignIn(req, res, state, resolveRole) {
     sessions.set(token, { actor, until: now + lifetime })
     attempts.delete(key)
     res.cookie(cookieName, token, { ...cookieOptions, maxAge: lifetime, secure: req.secure })
+    await recordActivity?.(actor, 'Signed in')
     res.json(actor)
   })
 }
 
-export async function localUpdateProfile(req, res) {
+export async function localUpdateProfile(req, res, recordActivity) {
   checkOrigin(req)
   const { name, password = '', currentPassword = '' } = req.body ?? {}
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 80 || /[\u0000-\u001f]/.test(name)) fail('Enter a display name of up to 80 characters.')
@@ -154,13 +155,17 @@ export async function localUpdateProfile(req, res) {
       attempts.delete(key)
       for (const [sessionId, session] of sessions) if (sessionId !== token && session.actor.email === account.email) sessions.delete(sessionId)
     }
-    res.json({ ...req.actor, name: account.name })
+    const actor = { ...req.actor, name: account.name }
+    await recordActivity?.(actor, password ? 'Updated profile and password' : 'Updated profile')
+    res.json(actor)
   })
 }
 
-export function localSignOut(req, res) {
+export async function localSignOut(req, res, recordActivity) {
   checkOrigin(req)
+  const actor = sessionActor(req)
   sessions.delete(sessionToken(req))
+  if (actor) await recordActivity?.(actor, 'Signed out')
   res.clearCookie(cookieName, { ...cookieOptions, secure: req.secure })
   res.status(204).end()
 }

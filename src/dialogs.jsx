@@ -5,6 +5,7 @@ import { defaultBrand, fitLogo, invoiceBillFrom, invoiceBrand, invoiceBrandModes
 import { gstAmounts, gstDisplaySections, gstQuantities, gstSections, gstTemplate, inrInWords } from '../shared/gst'
 import { documentStyle, documentType, documentTypes, invoiceBalanceDue, invoiceFilename, invoiceTax, postsSale, receiptLine } from '../shared/invoice'
 import { importFormats, importMaxBytes, importMaxRows } from '../shared/imports'
+import { adminInventory, inventoryScope, sharedInventory } from '../shared/inventory'
 import { staffRole } from '../shared/staff'
 
 const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' })
@@ -47,13 +48,16 @@ function Form({ close, submit, label, children, disabled = false, danger = false
 
 export function Dialog({ dialog, data, close, show, perform, updateProfile, prepareLogo, pdf, email, emailConfigured }) {
   const { type, item } = dialog
-  const { assets, categories, customers, payments } = data
-  const save = (action, values, success) => perform(action, { ...values, ...(item?.id ? { id: item.id, revision: item.revision ?? null } : {}) }, success)
-  if (type.endsWith('-delete')) return <DeleteRecord type={type} item={item} data={data} close={close} save={save} />
-  if (type === 'import') return <ImportForm kind={item.kind} close={close} perform={perform} />
+  const scope = item?.id ? inventoryScope(item) : dialog.inventoryScope ?? sharedInventory
+  const assets = data.assets.filter(asset => inventoryScope(asset) === scope)
+  const categories = data.categories.filter(category => inventoryScope(category) === scope)
+  const { payments } = data
+  const save = (action, values, success) => perform(action, { ...values, inventoryScope: scope, ...(item?.id ? { id: item.id, revision: item.revision ?? null } : {}) }, success)
+  if (type.endsWith('-delete')) return <DeleteRecord type={type} item={item} data={{ ...data, assets, categories }} close={close} save={save} />
+  if (type === 'import') return <ImportForm kind={item.kind} scope={item.kind === 'invoice' && data.actor.role === 'Super admin' ? adminInventory : scope} close={close} perform={perform} />
   if (type === 'profile') return <ProfileForm actor={data.actor} close={close} updateProfile={updateProfile} />
   if (type === 'asset') return <Shell title={item ? 'Edit asset' : 'Add asset'} close={close}>
-    {!categories.length ? <div className="modal-content"><p>Create a category before adding an asset.</p><Action primary onClick={() => show('category')}>Add category</Action></div> :
+    {!categories.length ? <div className="modal-content"><p>Create a category before adding an asset.</p><Action primary onClick={() => show('category', undefined, scope)}>Add category</Action></div> :
       <Form close={close} label="Save asset" submit={values => save('asset', values, 'Asset saved.')}>
         <Field label="Product name" name="name" defaultValue={item?.name} required maxLength={120} autoFocus />
         <div className="form-grid"><Field label="SKU" name="sku" defaultValue={item?.sku} required maxLength={40} /><Field label="Category"><select name="category" defaultValue={item?.category || ''} required><option value="" disabled>Select category</option>{categories.map(category => <option key={category.id} value={category.id}>{category.name}</option>)}</select></Field></div>
@@ -72,7 +76,7 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
       <div className="modal-actions"><button type="button" className="button danger-outline" onClick={() => show('asset-delete', product)}>Delete asset</button><Action onClick={() => show('asset', product)}>Edit asset</Action><Action primary onClick={() => show('purchase', product)}><Plus size={16} /> Record purchase</Action></div>
     </div></Shell>
   }
-  if (type === 'purchase') return <Purchase assets={assets} item={item} close={close} show={show} perform={perform} />
+  if (type === 'purchase') return <Purchase assets={assets} item={item} close={close} show={show} perform={perform} scope={scope} />
   if (type === 'category') return <Shell title={item ? 'Edit category' : 'Add category'} close={close}><Form close={close} label="Save category" submit={values => save('category', values, 'Category saved.')}><Field label="Category name" name="name" defaultValue={item?.name} required maxLength={120} autoFocus /><Field label="Description"><textarea name="description" defaultValue={item?.description} maxLength={300} rows={3} /></Field></Form></Shell>
   if (type === 'customer') return <Shell title={item ? 'Edit customer' : 'Add customer'} close={close}>
     <Form close={close} label="Save customer" submit={values => save('customer', values, 'Customer saved.')}>
@@ -93,7 +97,7 @@ export function Dialog({ dialog, data, close, show, perform, updateProfile, prep
   }
   if (type === 'invoiceInfo') return <InvoiceInfo invoice={item} payments={payments.filter(payment => payment.invoiceId === item.id)} close={close} show={show} pdf={pdf} />
   if (type === 'email') {
-    const customer = customers.find(customer => customer.id === item.customer.id)
+    const customer = data.customers.find(customer => customer.id === item.customer.id)
     const customerEmail = customer?.email
     const label = documentStyle(item).label.toLowerCase()
     return <Shell title={'Email ' + label + ' · ' + item.number} close={close}>
@@ -130,7 +134,7 @@ function StaffForm({ member, role, close, save }) {
   </Shell>
 }
 
-function ImportForm({ kind, close, perform }) {
+function ImportForm({ kind, scope, close, perform }) {
   const { label, required, optional, instructions } = importFormats[kind]
   const template = [...required, ...optional].join(',') + '\r\n'
   async function submit({ file }) {
@@ -139,10 +143,11 @@ function ImportForm({ kind, close, perform }) {
     let csv
     try { csv = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
     catch { throw new Error('Save the file as UTF-8 CSV and try again.') }
-    await perform('import', { kind, csv }, ({ count }) => 'Imported ' + count + (count === 1 ? ' record.' : ' records.'))
+    await perform('import', { kind, csv, inventoryScope: scope }, ({ count }) => 'Imported ' + count + (count === 1 ? ' record.' : ' records.'))
   }
   return <Shell title={'Import ' + label} close={close}>
     <Form close={close} label={'Import ' + label} submit={submit}>
+      {scope === adminInventory && <p>Imports into the Super admin inventory.</p>}
       {instructions && <p>{instructions}</p>}
       <p>Use a UTF-8 CSV with up to {importMaxRows} data rows and a file size of 64 KB or less.</p>
       <a className="link-button" href={'data:text/csv;charset=utf-8,' + encodeURIComponent(template)} download={label + '-template.csv'}>Download CSV template</a>
@@ -279,11 +284,11 @@ function BrandingForm({ brand, close, perform, prepareLogo }) {
   </Shell>
 }
 
-function Purchase({ assets, item, close, show, perform }) {
+function Purchase({ assets, item, close, show, perform, scope }) {
   const [id, setId] = useState(item?.id || '')
   const asset = assets.find(product => product.id === id)
-  return <Shell title="Record purchase" close={close}>{!assets.length ? <div className="modal-content"><p>Add an asset before recording a purchase.</p><Action primary onClick={() => show('asset')}>Add asset</Action></div> :
-    <Form close={close} label="Record purchase" submit={values => perform('purchase', values, 'Purchase recorded and stock updated.')}>
+  return <Shell title="Record purchase" close={close}>{!assets.length ? <div className="modal-content"><p>Add an asset before recording a purchase.</p><Action primary onClick={() => show('asset', undefined, scope)}>Add asset</Action></div> :
+    <Form close={close} label="Record purchase" submit={values => perform('purchase', { ...values, inventoryScope: scope }, 'Purchase recorded and stock updated.')}>
       <Field label="Asset"><select name="id" value={id} required onChange={event => setId(event.target.value)}><option value="" disabled>Select asset</option>{assets.map(product => <option key={product.id} value={product.id}>{product.name} · {product.sku}</option>)}</select></Field>
       <div className="form-grid"><Field label="Quantity" name="quantity" type="number" min="1" step="1" defaultValue="1" required /><Field key={id} label="Unit purchase cost (₹)" name="unitCost" type="number" min="0" step="0.01" defaultValue={asset?.cost} required /></div>
       <Field label="Purchase date" name="date" type="date" defaultValue={today()} required />
@@ -311,11 +316,13 @@ function DocumentForm({ invoice, data, close, show, perform, prepareLogo }) {
     {Object.entries(documentTypes).map(([id, type]) => <option key={id} value={id}>{type.label}</option>)}
   </select></Field>
   if (type === 'receipt') return <ReceiptForm invoice={invoice} data={data} selector={selector} close={close} perform={perform} />
+  const scope = invoice ? inventoryScope(invoice) : data.actor.role === 'Super admin' ? adminInventory : sharedInventory
   return <InvoiceForm type={type} selector={selector} invoice={invoice} currentPaid={data.invoices.find(record => record.id === invoice?.id)?.paid}
-    assets={data.assets} customers={data.customers} brand={data.branding} close={close} show={show} perform={perform} prepareLogo={prepareLogo} />
+    assets={data.assets.filter(asset => inventoryScope(asset) === scope)} customers={data.customers.filter(customer => inventoryScope(customer) === scope)}
+    brand={data.branding} close={close} show={(type, item) => show(type, item, scope)} perform={perform} prepareLogo={prepareLogo} scope={scope} />
 }
 
-function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, brand, close, show, perform, prepareLogo }) {
+function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, brand, close, show, perform, prepareLogo, scope }) {
   const previewRef = useRef(null)
   const [lines, setLines] = useState(() => invoice
     ? invoice.lines.map((line, sourceIndex) => ({ ...newLine(), ...line, sourceIndex }))
@@ -379,10 +386,11 @@ function InvoiceForm({ type, selector, invoice, currentPaid, assets, customers, 
   const templatePicker = <Field label="PDF template"><select value={template} onChange={handle('template')}>{Object.keys(invoiceStyles).filter(template => sale || template !== gstTemplate).map(template => <option key={template}>{template}</option>)}</select></Field>
   return <Shell title={invoice ? 'Edit ' + noun + ' · ' + invoice.number : 'New ' + noun} close={close} composer><div className="invoice-composer">
     <Form close={close} label={invoice ? 'Save ' + noun : 'Create ' + noun} disabled={prerequisites || reading} submit={() => perform('invoice', {
-      ...draft, type, template, lines: purchaseOrder ? lines.map(line => ({ ...line, unitPrice: priceOf(line, selectedAsset(line)) })) : lines,
+      ...draft, type, template, inventoryScope: scope, lines: purchaseOrder ? lines.map(line => ({ ...line, unitPrice: priceOf(line, selectedAsset(line)) })) : lines,
       ...(isGst ? { gst } : { billFrom }), ...(invoice ? { id: invoice.id, revision: invoice.revision ?? null } : {})
     }, invoice ? label + ' updated.' : sale ? label + ' created and stock updated.' : label + ' created.')}>
       {selector}
+      {scope === adminInventory && <p className="form-note">Uses Super admin products and customers.</p>}
       {prerequisites && <div className="form-note"><span>{!customers.length ? 'Add a contact for this document.' : sale ? 'Add or restock a product for this document.' : 'Add a product for this document.'}</span><Action onClick={() => show(!customers.length ? 'customer' : (assets.length ? 'purchase' : 'asset'))}>{!customers.length ? 'Add customer' : (assets.length ? 'Record purchase' : 'Add asset')}</Action></div>}
       <div className="form-grid"><Field label={recipient}><select value={draft.customerId} onChange={changeCustomer} required disabled={paid > 0}><option value="" disabled>Select {recipient.toLowerCase()}</option>{customerOptions.map(customer => <option key={customer.id} value={customer.id}>{customer.company ? customer.company + ' · ' : ''}{customer.name}</option>)}</select></Field>
         {templatePicker}</div>
@@ -443,9 +451,8 @@ function ReceiptForm({ invoice, data, selector, close, perform }) {
     logoScale: invoice?.logoScale, brandingMode: invoice?.brandingMode, headerName: invoice?.headerName
   }))
   const set = (key, value) => setDraft(current => ({ ...current, [key]: value }))
-  const issued = new Set((data.documents || []).filter(record => record.id !== invoice?.id).map(record => record.receipt?.paymentId))
   const invoiceMap = new Map(data.invoices.map(invoice => [invoice.id, invoice]))
-  const payments = data.payments.filter(payment => !issued.has(payment.id) && invoiceMap.has(payment.invoiceId))
+  const payments = data.payments.filter(payment => (!payment.receiptIssued || payment.id === invoice?.receipt.paymentId) && invoiceMap.has(payment.invoiceId))
   const payment = payments.find(payment => payment.id === paymentId)
   const source = invoiceMap.get(payment?.invoiceId)
   const document = invoice || source || {}

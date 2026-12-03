@@ -34,10 +34,10 @@ export async function readState() {
   return { state: freshState() }
 }
 
-export async function mutate(operation) {
+export async function mutate(operation, initialSnapshot) {
   if (supabase) {
     for (let attempt = 0; attempt < 8; attempt++) {
-      const { state, version } = await readState()
+      const { state, version } = attempt === 0 && initialSnapshot ? initialSnapshot : await readState()
       const result = operation(state)
       const { data, error } = await supabase.from('inventory_workspace')
         .update({ state, version: version + 1 }).eq('id', 1).eq('version', version).select('id').maybeSingle()

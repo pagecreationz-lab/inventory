@@ -1,6 +1,7 @@
 import { importFormats, importMaxBytes, importMaxRows } from '../shared/imports.js'
 import { gstTemplate } from '../shared/gst.js'
-import { active, change, fail, templates } from './model.js'
+import { inventoryScope, sharedInventory } from '../shared/inventory.js'
+import { active, change, fail, newInvoiceScope, requireInventoryScope, templates } from './model.js'
 
 const standardTemplates = new Map(templates.filter(name => name !== gstTemplate).map(name => [name.toLowerCase(), name]))
 
@@ -53,10 +54,10 @@ function onLine(line, operation) {
   }
 }
 
-function importInvoices(state, rows, actor) {
+function importInvoices(state, rows, actor, scope) {
   const byNumber = new Map()
-  const assets = new Map(active(state.assets).map(asset => [asset.sku, asset]))
-  const customers = active(state.customers)
+  const assets = new Map(active(state.assets).filter(asset => inventoryScope(asset) === scope).map(asset => [asset.sku, asset]))
+  const customers = active(state.customers).filter(customer => inventoryScope(customer) === scope)
   for (const { line, fields } of rows) {
     onLine(line, () => {
       const { invoice_number: number, sku, quantity, unit_price: unitPrice, discount } = fields
@@ -83,33 +84,36 @@ function importInvoices(state, rows, actor) {
       if (matches.length !== 1) fail('Enter an email that matches exactly one existing customer.')
       const template = standardTemplates.get(metadata.template || 'modern')
       if (!template) fail('Select Modern, Classic, or Minimal for CSV import.')
-      change(state, 'invoice', { number, customerId: matches[0].id, date, dueDate, template, taxRate, notes, lines }, actor, { allowInvoiceUnitPrice: true })
+      change(state, 'invoice', { number, customerId: matches[0].id, date, dueDate, template, taxRate, notes, lines, inventoryScope: scope }, actor, { allowInvoiceUnitPrice: true })
     })
   }
   return byNumber.size
 }
 
-export function importCsv(state, { kind, csv }, actor) {
+export function importCsv(state, { kind, csv, inventoryScope: requestedScope }, actor) {
   if (!Object.hasOwn(importFormats, kind)) fail('Select a valid import type.')
+  const scope = requireInventoryScope(requestedScope ?? (kind === 'invoice' ? newInvoiceScope(actor) : sharedInventory), actor)
+  if (kind === 'invoice' && scope !== newInvoiceScope(actor)) fail('Choose the inventory for this invoice import.')
   const rows = readRows(csv, importFormats[kind])
-  if (kind === 'invoice') return { count: importInvoices(state, rows, actor) }
+  if (kind === 'invoice') return { count: importInvoices(state, rows, actor, scope) }
+  const categories = active(state.categories).filter(item => inventoryScope(item) === scope)
 
   for (const { line, fields } of rows) {
     onLine(line, () => {
       if (kind === 'asset') {
-        const category = active(state.categories).find(item => item.name.toLowerCase() === fields.category.toLowerCase())
+        const category = categories.find(item => item.name.toLowerCase() === fields.category.toLowerCase())
         if (!category) fail('Enter an existing category name.')
         const { name, sku, description, purchase_price, selling_price, opening_stock, discount, low_stock_threshold } = fields
         change(state, kind, {
-          name, sku, description, category: category.id, cost: purchase_price, price: selling_price,
+          name, sku, description, category: category.id, inventoryScope: scope, cost: purchase_price, price: selling_price,
           stock: opening_stock || undefined, discount: discount || undefined, threshold: low_stock_threshold || undefined
         }, actor)
         return
       }
-      if (kind === 'customer' && fields.email && active(state.customers).some(customer => customer.email?.toLowerCase() === fields.email.toLowerCase())) {
+      if (kind === 'customer' && fields.email && active(state.customers).some(customer => inventoryScope(customer) === scope && customer.email?.toLowerCase() === fields.email.toLowerCase())) {
         fail('A customer with this email already exists.', 409)
       }
-      change(state, kind, fields, actor)
+      change(state, kind, { ...fields, inventoryScope: scope }, actor)
     })
   }
   return { count: rows.length }
